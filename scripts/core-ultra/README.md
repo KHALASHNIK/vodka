@@ -46,7 +46,7 @@ Always start VODKA through `VODKA-CoreUltra.exe`: VODKA keys its warm-start pipe
 1. **Update VODKA** from its launcher (the banner "VODKA v0.6.x is available" → Update & Restart). 0.6.0 fixed copy-queue and texture-mapping races and invalid ray-tracing geometry: all of them can stop a GPU. This pack works with 0.5.5 and 0.6.x alike. Update the **Intel graphics driver** too (Intel Graphics Software, or intel.com → Intel Arc Graphics – Windows; 32.0.101.9175 or newer).
 2. **The GPU timeout.** Windows resets any GPU whose work runs longer than 2 seconds (TDR). The B390 shares the laptop's memory and power with the processor, and the first frames in the world (ray-tracing structures for the whole city, new mesh pipelines) can take it longer, though nothing is broken. Yes raises the limit to 10 s (`TdrDelay`) and 20 s (`TdrDdiDelay`) under `HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers`; Windows asks for administrator approval, then restart Windows. A real fault is still caught, just later. Undo: `VODKA-CoreUltra.exe --undo-gpu-timeout`.
 3. **Stability level 1**: the game's compute work runs on the graphics queue (`LARP_ONE_QUEUE=1`) instead of a second queue. No change to the picture; a little less speed in busy scenes.
-4. **Stability level 2**: level 1, plus XeSS Balanced and textures one level down.
+4. **Stability level 2**: level 1, plus Balanced upscaling and textures one level down.
 
 The run after each GPU reset also records where the GPU stopped (`LARP_D3D12_DRED=hw`, hardware breadcrumbs) in `crashes.log`, so the shader or command at fault can be found. `--restore` goes back to level 0 when a VODKA or driver update has fixed things.
 
@@ -77,10 +77,10 @@ Look first, then a steady frame rate. What `-ApplyLaptopProfile` sets, and why:
 | Console profile | Series S | The console whose GPU budget the B390 matches; Series X asks for far more GPU. |
 | Ray tracing, draw distance, crowds, traffic | Hardware RT, 100 % | The game's lighting and world are built on these; they stay at the console's level. |
 | Resolution | 1920×1200 on a 16:10 screen, else 1080p | Fills a 16:10 panel with no bars or stretching. |
-| Upscaler | XeSS Quality | Renders at 2/3 of the output on Arc's XMX units: the sharpest XeSS mode. |
-| Texture sharpness | −0.585 (matched to XeSS Quality) | Textures keep the output's detail instead of the internal 2/3 resolution's. |
-| Frame rate | 30 fps base + XeSS FG 2× = 60 | Evenly paced on 60/120/240 Hz screens, and leaves the shared CPU/GPU power budget headroom so clocks don't throttle. |
-| Reflex | Off | NVIDIA only; XeSS FG brings its own XeLL latency reduction. |
+| Upscaler | FSR Quality (`--xess`: XeSS Quality) | Renders at 2/3 of the output. Not XeSS by default: on this laptop every VODKA 0.6.3 run with XeSS or XeSS frame generation ended in a GPU reset seconds after XeSS started. VODKA's XeSS is built on non-Intel GPUs (the DP4a path), and the Arc runs Intel's XMX path. `--fsr` switches back. |
+| Texture sharpness | −0.585 (matched to Quality upscaling) | Textures keep the output's detail instead of the internal 2/3 resolution's. |
+| Frame rate | 30 fps base + FSR frame generation 2× = 60 | Evenly paced on 60/120/240 Hz screens, and leaves the shared CPU/GPU power budget headroom so clocks don't throttle. |
+| Reflex | Off | NVIDIA only. |
 | Texture detail | Full with 32 GB of memory, else 1 level down | The GPU's memory is your RAM. |
 | Streaming budget | 8 GB with 32 GB of memory (the game's own budgets), else a sixth of RAM | VODKA mistakes the Arc's 128 MB "dedicated" figure for its memory (the launcher shows "0 GB VRAM") and would shrink texture streaming to ~42 MB; an explicit budget avoids that. (Patched builds fix it in the code.) |
 | Async compute | Off | VODKA turns it on for NVIDIA (+14 % 1 % lows there). It runs part of the frame on a second GPU queue with cross-queue waits: the riskiest path on a new Intel driver, and an iGPU has little idle time for it to fill. |
