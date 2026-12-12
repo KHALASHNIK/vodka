@@ -166,6 +166,7 @@ IMPORT BOOL WINAPI GlobalMemoryStatusEx(MEMORYSTATUSEX *);
 IMPORT BOOL WINAPI GetDiskFreeSpaceExW(const wchar_t *, u64 *, u64 *, u64 *);
 IMPORT void WINAPI GetSystemTimeAsFileTime(FILETIME_ *);
 IMPORT DWORD WINAPI GetLastError(void);
+IMPORT int WINAPI MultiByteToWideChar(unsigned, DWORD, const char *, int, wchar_t *, int);
 
 #define INVALID_HANDLE ((HANDLE)(long long)-1)
 #define INVALID_ATTRIBUTES 0xFFFFFFFFu
@@ -328,7 +329,12 @@ static int search_under(const wchar_t *base, int depth) {
     do {
         const wchar_t *name = entry.cFileName;
         if (!(entry.dwFileAttributes & ATTR_DIRECTORY)) continue;
-        if (entry.dwFileAttributes & (ATTR_HIDDEN | ATTR_SYSTEM | ATTR_REPARSE)) continue;
+        if (entry.dwFileAttributes & (ATTR_HIDDEN | ATTR_SYSTEM)) continue;
+        /* Junctions and symbolic links could loop; OneDrive's folders are reparse points too (cloud files), and
+           those are searched. */
+        if ((entry.dwFileAttributes & ATTR_REPARSE) &&
+            (entry.dwReserved0 == 0xA0000003u /* MOUNT_POINT */ || entry.dwReserved0 == 0xA000000Cu /* SYMLINK */))
+            continue;
         if (name[0] == L'.' && (name[1] == 0 || (name[1] == L'.' && name[2] == 0))) continue;
         wset(dir, PATH_CHARS, base);
         wcat(dir, PATH_CHARS, name);
@@ -350,6 +356,52 @@ static void from_env(wchar_t *d, const wchar_t *name, const wchar_t *rest) {
     with_slash(d);
 }
 
+/* The folder of the vodka.exe the launcher last used: "larpExe" in %APPDATA%\app.skuza.vodka\launcher-config.json
+   (UTF-8 JSON). Sets vodka_dir when that folder is a whole VODKA. */
+static int from_launcher_config(void) {
+    static char json[65536];
+    static wchar_t path[PATH_CHARS];
+    static char value[PATH_CHARS * 3];
+    DWORD got = 0;
+    size_t i, n = 0;
+    HANDLE f;
+    const char *key = "\"larpExe\"";
+    from_env(path, L"APPDATA", L"app.skuza.vodka");
+    if (!path[0]) return 0;
+    wcat(path, PATH_CHARS, L"launcher-config.json");
+    f = CreateFileW(path, 0x80000000u /* GENERIC_READ */, 7, 0, 3 /* OPEN_EXISTING */, 0x80, 0);
+    if (f == INVALID_HANDLE) return 0;
+    if (!ReadFile(f, json, sizeof json - 1, &got, 0)) got = 0;
+    CloseHandle(f);
+    json[got] = 0;
+    for (i = 0; i + 9 <= got; i++) {
+        size_t j;
+        for (j = 0; key[j] && json[i + j] == key[j]; j++) {}
+        if (key[j]) continue;
+        i += j;
+        while (i < got && (json[i] == ' ' || json[i] == ':' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) i++;
+        if (i >= got || json[i] != '"') return 0;
+        for (i++; i < got && json[i] != '"' && n + 1 < sizeof value; i++) {
+            char c = json[i];
+            if (c == '\\' && i + 1 < got) {
+                c = json[++i];
+                if (c == 'u') return 0; /* \uXXXX escapes: not written for paths by the launcher */
+            }
+            value[n++] = c;
+        }
+        break;
+    }
+    if (!n) return 0;
+    value[n] = 0;
+    if (!MultiByteToWideChar(65001 /* CP_UTF8 */, 0, value, -1, path, PATH_CHARS)) return 0;
+    n = wlen(path);
+    while (n > 0 && path[n - 1] != L'\\') n--;
+    path[n] = 0;
+    if (!path[0] || !is_vodka_dir(path)) return 0;
+    wset(vodka_dir, PATH_CHARS, path);
+    return 1;
+}
+
 static int search_usual_places(void) {
     static const wchar_t *const under_profile[] = {L"Downloads", L"Desktop", L"OneDrive\\Desktop", L"Documents",
                                                    L"OneDrive\\Documents", L"Games"};
@@ -369,6 +421,11 @@ static int search_usual_places(void) {
         from_env(place, L"USERPROFILE", under_profile[i]);
         if (place[0] && exists(place) && search_under(place, 2)) return 1;
     }
+    /* OneDrive's own folder ("OneDrive - Personal" and the like), wherever it is. */
+    from_env(place, L"OneDrive", L"Desktop");
+    if (place[0] && exists(place) && search_under(place, 2)) return 1;
+    from_env(place, L"OneDrive", L"Documents");
+    if (place[0] && exists(place) && search_under(place, 2)) return 1;
     for (i = 0; i < sizeof roots / sizeof roots[0]; i++)
         if (exists(roots[i]) && search_under(roots[i], roots[i][3] ? 2 : 1)) return 1;
     return 0;
@@ -424,6 +481,7 @@ static void find_vodka(int choose_again) {
         with_slash(vodka_dir);
         if (vodka_dir[0] && is_vodka_dir(vodka_dir)) return;
         vodka_dir[0] = 0;
+        if (from_launcher_config()) { remember_vodka(); return; }
         if (search_usual_places()) {
             wset(text, TEXT_CHARS, L"Found VODKA in:\n");
             wcat(text, TEXT_CHARS, vodka_dir);
@@ -431,9 +489,14 @@ static void find_vodka(int choose_again) {
                                    L"chooses again).\n\nNo: choose another vodka-launcher.exe.");
             if (MessageBoxW(0, text, TITLE, MB_YESNO | MB_ICONQUESTION) == IDYES) { remember_vodka(); return; }
         } else {
-            MessageBoxW(0, L"VODKA isn't next to this program or in the usual places.\n\nIn the next window, choose "
-                           L"vodka-launcher.exe in your VODKA folder. It is remembered for next time.",
-                        TITLE, MB_OK | MB_ICONINFORMATION);
+            if (MessageBoxW(0, L"VODKA itself isn't on this PC where this program can see it.\n\n"
+                               L"This program only tunes VODKA: it needs VODKA's own folder, the one named \"vodka\" with "
+                               L"vodka-launcher.exe, vodka.exe, D3D12, fsr and xess in it. Unzip the complete "
+                               L"VODKA-CoreUltra package and keep its two folders, VODKA-CoreUltra and vodka, side by side; "
+                               L"then start this again.\n\n"
+                               L"Yes: choose vodka-launcher.exe yourself.   No: close.",
+                            TITLE, MB_YESNO | MB_ICONINFORMATION) != IDYES)
+                ExitProcess(0);
         }
     }
     if (pick_vodka()) { remember_vodka(); return; }
