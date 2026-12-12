@@ -1,6 +1,7 @@
 //! PC Setup: checks of the PC that the usual crashes and slowdowns come from
 //! (pagefile, NVIDIA shader heap profile, GPU choice, hardware scheduling,
-//! driver, game files, remappers and overlays, RAM and disk), each with its
+//! driver, game files, remappers and overlays, RAM and disk; on laptops the
+//! processor's kinds of core, the charger and the power mode), each with its
 //! fix where one can be applied from here, and the import of saves from a
 //! LarpCity install.
 //!
@@ -72,6 +73,18 @@ pub fn recommended_preset(vram_gb: f64) -> Option<(&'static str, &'static str)> 
     }
 }
 
+/// Installed memory from which an integrated GPU keeps full textures (a
+/// "32 GB" laptop reports some 31.5).
+pub const FULL_TEXTURES_RAM_GB: f64 = 28.0;
+
+/// The preset for an integrated GPU (Intel Arc B390, AMD APUs): Series S,
+/// the console profile its power matches; full textures with 32 GB of
+/// memory or more, else one level down, because the GPU's textures, the
+/// title's own memory and Windows all come out of the same RAM.
+pub fn recommended_integrated_preset(ram_gb: f64) -> (&'static str, &'static str) {
+    ("series-s", if ram_gb >= FULL_TEXTURES_RAM_GB { "full" } else { "1 level down" })
+}
+
 // ---------------------------------------------------------------------------
 // Small Windows readers, through the tools every Windows has (reg, tasklist).
 // ---------------------------------------------------------------------------
@@ -138,6 +151,12 @@ struct Facts {
     /// Hardware (non-software) adapters.
     adapters: usize,
     ram_gb: f64,
+    /// The GPU shares the PC's memory (`hardware::is_integrated`); `vram_gb`
+    /// is then that shared memory.
+    integrated: bool,
+    cpu: Option<String>,
+    cores: Option<crate::hardware::CoreLayout>,
+    on_battery: Option<bool>,
 }
 
 #[cfg(windows)]
@@ -177,7 +196,9 @@ fn facts() -> Facts {
             if let Some((adapter, desc)) = hardware.first() {
                 facts.gpu = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_owned();
                 facts.vendor = desc.VendorId;
-                facts.vram_gb = desc.DedicatedVideoMemory as f64 / (1u64 << 30) as f64;
+                facts.integrated = crate::hardware::is_integrated(desc.DedicatedVideoMemory, desc.SharedSystemMemory);
+                let memory = if facts.integrated { desc.SharedSystemMemory } else { desc.DedicatedVideoMemory };
+                facts.vram_gb = memory as f64 / (1u64 << 30) as f64;
                 if desc.VendorId == 0x10de {
                     if let Ok(umd) = adapter.CheckInterfaceSupport(&IDXGIDevice::IID) {
                         facts.nvidia_driver = Some(nvidia_version(umd as u64));
@@ -190,6 +211,9 @@ fn facts() -> Facts {
             facts.ram_gb = memory.ullTotalPhys as f64 / (1u64 << 30) as f64;
         }
     }
+    facts.cpu = crate::hardware::cpu_name();
+    facts.cores = crate::hardware::core_layout();
+    facts.on_battery = crate::hardware::on_battery();
     facts
 }
 
@@ -361,9 +385,22 @@ fn check_gpu(facts: &Facts) -> Check {
     if facts.gpu.is_empty() {
         return Check::new("gpu", title, Status::Info, "Could not be read.");
     }
-    let vram = format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb);
+    let vram = if facts.integrated {
+        format!("{} · integrated, shares {:.0} GB of the PC's memory", facts.gpu, facts.vram_gb)
+    } else {
+        format!("{} · {:.0} GB VRAM", facts.gpu, facts.vram_gb)
+    };
     match facts.vendor {
         0x10de => Check::new("gpu", title, Status::Ok, vram),
+        0x8086 => Check::new(
+            "gpu",
+            title,
+            Status::Warn,
+            format!(
+                "{vram}. VODKA is tested on NVIDIA; Intel Arc runs the same Direct3D 12 path (ray tracing, Shader Model 6.6) but is not tested. Use Intel XeSS for upscaling and frame generation (2× to 4× on Arc){}.",
+                if facts.integrated { ", Series S and 1080p" } else { "" }
+            ),
+        ),
         0x1002 => Check::new(
             "gpu",
             title,
@@ -393,6 +430,23 @@ fn check_driver(facts: &Facts) -> Option<Check> {
 }
 
 fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
+    if facts.integrated {
+        let (want_console, want_texture) = recommended_integrated_preset(facts.ram_gb);
+        let title = "Settings for your integrated GPU";
+        let ok = console == want_console && (texture == want_texture || (want_texture == "full" && texture == "default"));
+        let xess = if facts.vendor == 0x8086 { ", XeSS Quality with texture sharpness, XeSS frame generation 2× at a 30 fps base (a locked 60)" } else { "" };
+        let textures = if want_texture == "full" {
+            format!("full textures ({:.0} GB of memory is enough for them)", facts.ram_gb)
+        } else {
+            format!("Texture Detail −1 level ({:.0} GB of memory is shared by the GPU, the game and Windows)", facts.ram_gb)
+        };
+        let wanted = format!("Series S, {textures}{xess}");
+        return Some(if ok {
+            Check::new("preset", title, Status::Ok, format!("Matches the recommendation: {wanted}."))
+        } else {
+            Check::new("preset", title, Status::Warn, format!("Recommended: {wanted}.")).fix("Apply recommended", false, false)
+        });
+    }
     let (want_console, want_texture) = recommended_preset(facts.vram_gb)?;
     let title = "Settings for your VRAM";
     let ok = console == want_console && (want_texture == "default" || texture == want_texture);
@@ -579,6 +633,72 @@ fn hags_check(mode: Option<u32>) -> Check {
         // A missing override, an unknown mode or a failed read cannot establish Off (#269).
         _ => Check::new("hags", title, Status::Info, "Could not be checked."),
     }
+}
+
+/// The processor's kinds of core, where it has more than one: which ones
+/// the game's threads run on (`vodka.exe`'s thread placement, `LARP_CORES`).
+fn check_cpu(facts: &Facts, placement: &str) -> Option<Check> {
+    let layout = facts.cores.filter(|layout| layout.hybrid())?;
+    let title = "Processor cores";
+    let name = facts.cpu.clone().unwrap_or_else(|| "This processor".into());
+    let intel = name.contains("Intel");
+    let (fast, other, island) = if intel { ("P-cores", "E-cores", "LP E-cores") } else { ("fast cores", "compact cores", "low-power cores") };
+    let mut kinds = vec![format!("{} {fast}", layout.fastest)];
+    if layout.sharing > 0 {
+        kinds.push(format!("{} {other} sharing their L3 cache", layout.sharing));
+    }
+    if layout.island > 0 {
+        kinds.push(format!("{} {island} on a low-power island", layout.island));
+    }
+    let runs = match placement {
+        "fastest" => format!(
+            "CPU core placement is set to P-cores only: the game's threads run on the {} {fast} alone.",
+            layout.fastest
+        ),
+        "free" => "CPU core placement is set to Windows decides: the game's threads may also land on the low-power cores.".to_owned(),
+        _ if layout.game_threads > layout.fastest_threads => format!(
+            "The game's threads run on the {} {fast} and {other} together ({} threads){}.",
+            layout.fastest + layout.sharing,
+            layout.game_threads,
+            if layout.island > 0 { format!("; the {island} are left to background work") } else { String::new() }
+        ),
+        _ => format!("The game's threads run on the {fast} ({} threads).", layout.fastest_threads),
+    };
+    let status = if placement == "free" || (placement == "fastest" && layout.fastest_threads < 8) { Status::Warn } else { Status::Ok };
+    Some(Check::new("cpu", title, status, format!("{name}: {}. {runs}", kinds.join(", "))))
+}
+
+const POWER_SCHEMES_KEY: &str = r"HKLM\SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes";
+/// Windows' "Best performance" power mode (the power slider's overlay).
+const BEST_PERFORMANCE: &str = "ded574b5-45a0-4f42-8737-46345c09c238";
+
+/// On a laptop: whether it is plugged in and in Best performance mode.
+/// The processor and an integrated GPU share one power budget (25 to 80 W
+/// on a Core Ultra X9 388H): on battery or in Balanced, both run well
+/// below what they can.
+fn check_power(facts: &Facts) -> Option<Check> {
+    let on_battery = facts.on_battery?;
+    let title = "Laptop power";
+    if on_battery {
+        return Some(Check::new(
+            "power",
+            title,
+            Status::Warn,
+            "On battery: Windows holds the processor and GPU far below their plugged-in clocks. Plug in the charger to play.",
+        ));
+    }
+    let overlay = reg_value(POWER_SCHEMES_KEY, "ActiveOverlayAcPowerScheme");
+    Some(if overlay.as_deref().is_some_and(|v| v.to_ascii_lowercase().contains(BEST_PERFORMANCE)) {
+        Check::new("power", title, Status::Ok, "Plugged in, power mode Best performance.")
+    } else {
+        Check::new(
+            "power",
+            title,
+            Status::Warn,
+            "Plugged in, but the power mode is not Best performance: the processor and GPU share one power budget and both clock lower. Your laptop maker's own performance mode (in its control app) may also need setting.",
+        )
+        .fix("Set Best performance", false, false)
+    })
 }
 
 /// Files of the game dump whose absence the title asserts on.
@@ -834,6 +954,8 @@ pub fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) ->
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
     checks.extend(check_preset(&facts, console, texture));
+    checks.extend(check_cpu(&facts, &config.launch.cpu_placement));
+    checks.extend(check_power(&facts));
     checks.push(check_pagefile(&facts));
     checks.extend(check_nvprofile(&facts, exe, root));
     checks.extend(check_gpu_preference(&facts, exe));
@@ -869,6 +991,13 @@ pub fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
             } else {
                 bail!("The NVIDIA profile was not applied (administrator approval canceled or failed).")
             }
+        }
+        "power" => {
+            let status = command("powercfg.exe").args(["/overlaysetactive", BEST_PERFORMANCE]).status()?;
+            if !status.success() {
+                bail!("Windows refused the power mode. Set it in Settings → System → Power & battery → Power mode → Best performance.");
+            }
+            Ok("Power mode set to Best performance.".into())
         }
         "gpupref" => {
             set_gpu_pref_high(exe).context("Windows refused the GPU preference.")?;
@@ -974,6 +1103,13 @@ mod tests {
         assert_eq!(recommended_preset(10.0), Some(("series-s", "default")));
         assert_eq!(recommended_preset(12.0), None);
         assert_eq!(recommended_preset(0.0), None);
+    }
+
+    #[test]
+    fn integrated_gpus_keep_full_textures_with_32_gb() {
+        assert_eq!(recommended_integrated_preset(31.5), ("series-s", "full"));
+        assert_eq!(recommended_integrated_preset(15.6), ("series-s", "1 level down"));
+        assert_eq!(recommended_integrated_preset(23.6), ("series-s", "1 level down"));
     }
 
     #[test]

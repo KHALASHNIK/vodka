@@ -675,7 +675,11 @@ fn threads() -> usize {
     {
         return n.min(MOST_THREADS);
     }
-    let cpus = std::thread::available_parallelism().map_or(8, |n| n.get());
+    // Processors off a low-power island: a Core Ultra X9 388H counts its 12
+    // P- and E-cores, not its 4 LP E-cores (no L3; a translator there holds
+    // up the frame), so 6 translators rather than 8. Every other host counts
+    // all its processors, as before.
+    let cpus = crate::host::main_processors();
     // Empirical 6C/12T A/B benchmark (Ryzen 6C/12T city pure-CPU): 6 translators
     // hit 43.00 median FPS (23.30 ms, cpu_med 6.00 ms) vs 40.80 FPS with 10
     // (+2.20 FPS / +5.4%) because 10 translators oversubscribe 6 physical cores

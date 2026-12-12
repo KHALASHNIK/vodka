@@ -1149,5 +1149,9 @@ export default {
   "{0}/{1} runtimes verified": "已校验 {0}/{1} 项运行库",
   "{0}: {1} PC Setup {2} not applied yet ({3}). Apply them below and try again.": "{0}：「电脑检查」中还有 {1} 项修复{2}尚未应用（{3}）。请在下方应用后重试。",
   "−1 Level": "降低 1 级",
-  "−2 Levels": "降低 2 级"
+  "−2 Levels": "降低 2 级",
+  "Texture Sharpness with Upscaler": "超分辨率下的纹理清晰度",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "在超分辨率以低于输出分辨率渲染时保持纹理清晰。较强的设置可能出现闪烁。",
+  "CPU Core Placement": "CPU 核心分配",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "由哪些处理器核心运行游戏。自动模式会在 P 核较少的芯片上加入 E 核，并避开低功耗核心。"
 } satisfies Record<string, string>

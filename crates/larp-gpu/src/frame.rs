@@ -29,20 +29,49 @@ const SIXTIETH: Duration = Duration::from_micros(16_667);
 /// frame pacing.
 const SPIN_MARGIN: Duration = Duration::from_micros(1500);
 
+/// The spin margin in use: [`SPIN_MARGIN`], or `LARP_SPIN_MARGIN_US`
+/// microseconds (0 to 4000). On a laptop whose CPU and integrated GPU share
+/// one power budget (Core Ultra X9: 25 to 80 W for both), a P-core spinning
+/// 1.5 ms of every frame is power the GPU does not get; a smaller margin
+/// trades some pacing evenness for it. Unset, the tested 1.5 ms.
+fn spin_margin() -> Duration {
+    static MARGIN: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *MARGIN.get_or_init(|| {
+        let Ok(raw) = std::env::var("LARP_SPIN_MARGIN_US") else {
+            return SPIN_MARGIN;
+        };
+        match raw.trim().parse::<u64>() {
+            Ok(us) => {
+                let margin = Duration::from_micros(us.min(4000));
+                tracing::info!(?margin, "frame pacing: spin margin set by LARP_SPIN_MARGIN_US");
+                margin
+            }
+            Err(_) => {
+                tracing::warn!("frame pacing: LARP_SPIN_MARGIN_US={raw:?} is not a number of microseconds; 1500 is used");
+                SPIN_MARGIN
+            }
+        }
+    })
+}
+
 /// Splits a wait duration into `(coarse_sleep, spin_tail)`: sleeps up to
-/// [`SPIN_MARGIN`] before the deadline and spins the remaining tail.
+/// [`spin_margin`] before the deadline and spins the remaining tail.
 fn sleep_spin_split(wait: Duration) -> (Duration, Duration) {
+    split_at_margin(wait, spin_margin())
+}
+
+fn split_at_margin(wait: Duration, margin: Duration) -> (Duration, Duration) {
     if wait.is_zero() {
         return (Duration::ZERO, Duration::ZERO);
     }
-    if wait > SPIN_MARGIN {
-        (wait - SPIN_MARGIN, SPIN_MARGIN)
+    if wait > margin {
+        (wait - margin, margin)
     } else {
         (Duration::ZERO, wait)
     }
 }
 
-/// Hybrid sleep + `SPIN_MARGIN` spin tail wait; returns immediately when
+/// Hybrid sleep + [`spin_margin`] spin tail wait; returns immediately when
 /// `wait` is zero.
 fn sleep_then_spin(wait: Duration) {
     if wait.is_zero() {
@@ -318,6 +347,17 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_millis(5));
 
         sleep_then_spin(Duration::MAX);
+    }
+
+    #[test]
+    fn a_smaller_spin_margin_sleeps_more_of_the_wait() {
+        let margin = Duration::from_micros(500);
+        assert_eq!(
+            split_at_margin(SIXTIETH, margin),
+            (Duration::from_micros(16_667 - 500), margin)
+        );
+        assert_eq!(split_at_margin(Duration::from_micros(300), margin), (Duration::ZERO, Duration::from_micros(300)));
+        assert_eq!(split_at_margin(SIXTIETH, Duration::ZERO), (SIXTIETH, Duration::ZERO));
     }
 
     #[test]

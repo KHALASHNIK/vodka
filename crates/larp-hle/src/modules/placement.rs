@@ -40,6 +40,19 @@
 //!   is not a Windows thread: it takes its creator's mask (Linux), which is
 //!   all of the process's processors unless a bound thread created it. A host
 //!   whose cores are all alike to the process binds nothing.
+//!
+//!   Where the better cores have fewer than `LARP_CORES_MIN` processors
+//!   (default 8, [`larp_core::cpu::WIDEN_UNDER`]), every core under the same
+//!   L3 joins them ([`larp_core::cpu::widened`]): a hybrid laptop chip with
+//!   few P-cores and no second hardware thread would otherwise run all of
+//!   the title's threads and the layer's frame threads on four cores. On a
+//!   Core Ultra X9 388H (Panther Lake) that is its 4 P-cores and 8 E-cores,
+//!   which share the ring and its 18 MB L3; its 4 LP E-cores, on a
+//!   low-power island with no L3, stay out. Hosts with 8 or more processors
+//!   of their fastest kind (6-core/12-thread parts, desktops with 8 P-cores)
+//!   are not changed.
+//! - `fastest`: as `fast`, never widened: the title's threads on the fastest
+//!   cores alone, however few (the placement before widening).
 //! - `title`: the process is not bound, and a mask of console processors is
 //!   translated: each console processor is one host core, taken in the
 //!   host's order, and the thread may run on every hardware thread of the
@@ -205,36 +218,92 @@ fn largest_cache_mask(caches: &[(u64, u64)], fast: u64) -> u64 {
     masks.into_iter().fold(0, |all, mask| all | mask)
 }
 
-/// The host's better cores, as a mask of their processors: of its cores of
-/// the fastest class, those under the largest third-level cache where cache
-/// sizes differ, or one sufficiently large domain when equal-sized L3 caches
-/// span multiple CCDs; otherwise all of that class. `None` where the host
-/// does not describe its cores or has several processor groups.
-fn better() -> Option<(u64, u64)> {
+/// The host's third-level caches in group 0: of each, its size and the
+/// processors under it.
+fn l3_caches() -> Vec<(u64, u64)> {
     /// A cache's entry: its level at 8, its size at 12, its processors'
     /// mask at 40 and their group at 48.
     const ENTRY: usize = 56;
-    let cores = classed_cores().ok()?;
-    let fastest = cores.iter().map(|core| core.0).max()?;
-    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
-    // (size, the processors under it) of each third-level cache over them.
-    let caches: Vec<(u64, u64)> = described(CACHE)
+    described(CACHE)
         .unwrap_or_default()
         .iter()
         .filter(|entry| entry.len() >= ENTRY && entry[8] == 3 && word(entry, 48, 2) == 0)
         .map(|entry| (word(entry, 12, 4), word(entry, 40, 8)))
-        .filter(|cache| cache.1 & fast != 0)
-        .collect();
+        .collect()
+}
+
+/// `classed_cores` and `l3_caches` as `larp_core::cpu` takes them.
+fn topology(cores: &[(u8, u64)], caches: &[(u64, u64)]) -> (Vec<larp_core::cpu::Core>, Vec<larp_core::cpu::Cache>) {
+    (
+        cores.iter().map(|&(class, mask)| larp_core::cpu::Core { class, mask }).collect(),
+        caches.iter().map(|&(size, mask)| larp_core::cpu::Cache { level: 3, size, mask }).collect(),
+    )
+}
+
+/// The host's better cores, as a mask of their processors: of its cores of
+/// the fastest class, those under the largest third-level cache where cache
+/// sizes differ, or one sufficiently large domain when equal-sized L3 caches
+/// span multiple CCDs; otherwise all of that class. In [`Mode::Fast`], where
+/// that leaves fewer processors than [`widen_under`], the cores that share
+/// their L3 join them (the module's text). With them, the processors left
+/// for background work (the second value, [`spare_cores`]): those outside
+/// the cores picked, so on a hybrid laptop chip its low-power island.
+/// `None` where the host does not describe its cores or has several
+/// processor groups.
+fn better() -> Option<(u64, u64)> {
+    let cores = classed_cores().ok()?;
+    let fastest = cores.iter().map(|core| core.0).max()?;
+    let fast = cores.iter().filter(|core| core.0 == fastest).fold(0, |all, core| all | core.1);
+    // (size, the processors under it) of each third-level cache over them.
+    let caches: Vec<(u64, u64)> = l3_caches().into_iter().filter(|cache| cache.1 & fast != 0).collect();
     let under = largest_cache_mask(&caches, fast);
-    let preferred = if under & fast != 0 { under & fast } else { fast };
-    // A second equal-class cache domain is not an efficiency core.
-    Some((preferred, fast))
+    let picked = if under & fast != 0 { under & fast } else { fast };
+    if mode() != Mode::Fast {
+        // A second equal-class cache domain is not an efficiency core.
+        return Some((picked, fast));
+    }
+    let (all, l3) = topology(&cores, &caches);
+    let widened = larp_core::cpu::widened(picked, &all, &l3, widen_under());
+    if widened != picked {
+        tracing::info!(
+            fastest = listed(picked),
+            widened = listed(widened),
+            "thread placement: the fastest cores have {} processors, fewer than {} (LARP_CORES_MIN); the cores that \
+             share their L3 join them (LARP_CORES=fastest keeps the fastest alone)",
+            picked.count_ones(),
+            widen_under()
+        );
+    }
+    // Background work goes to what is left: on a Core Ultra X9 388H, its 4
+    // LP E-cores, idle otherwise; where nothing widened, the other classes,
+    // as before.
+    Some((widened, if widened != picked { widened } else { fast }))
+}
+
+/// `LARP_CORES_MIN`: below this many processors in the fastest cores, the
+/// cores under their L3 join them ([`better`]); 0 or 1 never widens.
+fn widen_under() -> u32 {
+    static UNDER: OnceLock<u32> = OnceLock::new();
+    *UNDER.get_or_init(|| match std::env::var("LARP_CORES_MIN") {
+        Ok(raw) => match raw.trim().parse::<u32>() {
+            Ok(n) => n.min(64),
+            Err(_) => {
+                tracing::warn!(
+                    "thread placement: LARP_CORES_MIN={raw:?} is not a number; {} is used",
+                    larp_core::cpu::WIDEN_UNDER
+                );
+                larp_core::cpu::WIDEN_UNDER
+            }
+        },
+        Err(_) => larp_core::cpu::WIDEN_UNDER,
+    })
 }
 
 /// What `LARP_CORES` asks for (the module's text).
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
     Fast,
+    Fastest,
     Title,
     Free,
 }
@@ -246,9 +315,12 @@ fn mode() -> Mode {
         let mode = match std::env::var("LARP_CORES").as_deref().map(str::trim) {
             Ok("title") => Mode::Title,
             Ok("free") => Mode::Free,
+            Ok("fastest") => Mode::Fastest,
             Ok("fast") | Err(_) => Mode::Fast,
             Ok(other) => {
-                tracing::warn!("thread placement: LARP_CORES={other} is none of fast, title and free; fast is used");
+                tracing::warn!(
+                    "thread placement: LARP_CORES={other} is none of fast, fastest, title and free; fast is used"
+                );
                 Mode::Fast
             }
         };
@@ -259,10 +331,13 @@ fn mode() -> Mode {
     })
 }
 
-/// Reads the mode and, in [`Mode::Fast`], which processors threads are
-/// bound to, and has the layer's frame threads bound as they start. Called
-/// once, before any title code runs.
+/// Reads the mode and, in [`Mode::Fast`] and [`Mode::Fastest`], which
+/// processors threads are bound to, and has the layer's frame threads bound
+/// as they start. Tells `larp-gpu` how many processors are off a low-power
+/// island ([`tell_main_processors`]). Called once, before any title code
+/// runs.
 pub fn start() {
+    tell_main_processors();
     if let Some(mask) = bound_to() {
         larp_gpu::set_frame_threads(mask.count_ones() as usize);
         larp_gpu::on_frame_thread(frame_thread);
@@ -334,23 +409,62 @@ pub(crate) fn bind_background_ecores(ecores_only: bool) {
     }
 }
 
-/// The processors the title's threads and the layer's frame threads are
-/// bound to (the module's text): in [`Mode::Fast`] the host's better cores
-/// within the process's processors, where they are fewer than those;
-/// otherwise none, and nothing is bound.
-fn bound_to() -> Option<usize> {
-    static BOUND: OnceLock<Option<usize>> = OnceLock::new();
-    *BOUND.get_or_init(|| if mode() == Mode::Fast { chosen() } else { None })
-}
-
-fn chosen() -> Option<usize> {
+/// The processors the process was started with (`GetProcessAffinityMask`).
+fn process_processors() -> Option<u64> {
     let process = host!("kernel32.dll", "GetCurrentProcess": extern "system" fn() -> *mut c_void)();
     let get = host!("kernel32.dll", "GetProcessAffinityMask": extern "system" fn(*mut c_void, *mut usize, *mut usize) -> i32);
     let (mut allowed, mut system) = (0usize, 0usize);
-    if get(process, &mut allowed, &mut system) == 0 {
+    (get(process, &mut allowed, &mut system) != 0).then_some(allowed as u64)
+}
+
+/// Tells `larp-gpu` how many of the process's processors are not on a
+/// low-power island ([`larp_core::cpu::Kinds`]), where the host has both an
+/// island and other cores beside the fastest ones on their L3 (Panther
+/// Lake, Arrow Lake H, Meteor Lake): the layer sizes its pools of frame
+/// workers by them (`larp_gpu::set_main_processors`). Any other host
+/// (Lunar Lake, whose only E-cores are its island, included) is told
+/// nothing and its pools stay as they were. In every mode: this is what the
+/// host is, not where threads go.
+fn tell_main_processors() {
+    let (Ok(cores), Some(allowed)) = (classed_cores(), process_processors()) else {
+        return;
+    };
+    let caches = l3_caches();
+    let (all, l3) = topology(&cores, &caches);
+    let kinds = larp_core::cpu::Kinds::of(&all, &l3);
+    tracing::info!(
+        fastest = listed(kinds.fastest),
+        sharing_l3 = listed(kinds.sharing),
+        island = listed(kinds.island),
+        "host cores: {} of the fastest kind, {} of another kind sharing their L3, {} on a low-power island",
+        larp_core::cpu::Kinds::count(&all, kinds.fastest),
+        larp_core::cpu::Kinds::count(&all, kinds.sharing),
+        larp_core::cpu::Kinds::count(&all, kinds.island)
+    );
+    if kinds.island & allowed == 0 || kinds.sharing & allowed == 0 {
+        return;
+    }
+    let main = allowed & !kinds.island;
+    if main != 0 {
+        larp_gpu::set_main_processors(main.count_ones() as usize);
+    }
+}
+
+/// The processors the title's threads and the layer's frame threads are
+/// bound to (the module's text): in [`Mode::Fast`] and [`Mode::Fastest`] the
+/// host's better cores within the process's processors, where they are
+/// fewer than those; otherwise none, and nothing is bound.
+fn bound_to() -> Option<usize> {
+    static BOUND: OnceLock<Option<usize>> = OnceLock::new();
+    *BOUND.get_or_init(|| if matches!(mode(), Mode::Fast | Mode::Fastest) { chosen() } else { None })
+}
+
+fn chosen() -> Option<usize> {
+    let Some(allowed) = process_processors() else {
         tracing::warn!("thread placement: the host would not say the process's processors; nothing is bound");
         return None;
-    }
+    };
+    let allowed = allowed as usize;
     let Some((better, fast)) = better() else {
         tracing::info!("thread placement: the host does not describe its cores in one group; nothing is bound");
         return None;

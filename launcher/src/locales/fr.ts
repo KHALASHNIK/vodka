@@ -1196,5 +1196,9 @@ export default {
   "{0}/{1} runtimes verified": "{0}/{1} composants vérifiés",
   "{0}: {1} PC Setup {2} not applied yet ({3}). Apply them below and try again.": "{0} : {1} correctif(s) de Configuration PC {2} pas encore appliqué(s) ({3}). Appliquez-les ci-dessous puis réessayez.",
   "−1 Level": "−1 niveau",
-  "−2 Levels": "−2 niveaux"
+  "−2 Levels": "−2 niveaux",
+  "Texture Sharpness with Upscaler": "Netteté des textures avec mise à l’échelle",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "Garde les textures nettes lorsque la mise à l’échelle rend sous la résolution de sortie. Le réglage le plus fort peut scintiller.",
+  "CPU Core Placement": "Répartition sur les cœurs du processeur",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "Les cœurs du processeur qui exécutent le jeu. Auto ajoute les cœurs E sur les puces avec peu de cœurs P et évite les cœurs basse consommation."
 } satisfies Record<string, string>

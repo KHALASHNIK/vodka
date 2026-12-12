@@ -1,0 +1,959 @@
+/*
+ * VODKA-CoreUltra.exe: starts VODKA tuned for Intel Core Ultra hybrid laptops.
+ *
+ * Keep it anywhere (beside vodka-launcher.exe, or in its own folder) and start VODKA with it. It:
+ *  0. finds VODKA: its own folder, the one it remembered (VODKA-CoreUltra.ini), the folders around
+ *     it, Downloads, Desktop, Documents and the usual Games folders; else it asks for
+ *     vodka-launcher.exe. A folder counts only with both vodka-launcher.exe and vodka.exe in it;
+ *  1. reads the processor's layout (topology.h): on a Core Ultra X9 388H, 4 P-cores and 8 E-cores
+ *     under one L3, 4 LP E-cores on a low-power island;
+ *  2. once, offers the laptop profile (Start-VODKA-CoreUltra.ps1 -ApplyLaptopProfile
+ *     -BestPerformance -NoStart -Stability N): settings that keep the game's look and run steadily;
+ *  3. after a run that ended in a GPU reset (crashes.log, 0x887A0005/6/7), offers the next step:
+ *     Windows' GPU timeout raised from 2 s to 10 s (TdrDelay; administrator approval, then a
+ *     restart), then stability level 1 (the title's compute work on the graphics queue,
+ *     LARP_ONE_QUEUE=1; no visual change), then level 2 (XeSS Balanced, textures one level down);
+ *     and the next run records where the GPU stopped (LARP_D3D12_DRED=hw);
+ *  4. starts vodka-launcher.exe suspended, restricts it to the P- and E-cores, sets LARP_CORES=free
+ *     and LARP_THIN_THREADS for it, and lets it run: vodka.exe, started when you press Play,
+ *     inherits all of it. On a processor with 8 or more P-core threads it changes nothing, and a
+ *     vodka.exe built with the Core Ultra patches (which places its own threads, the background
+ *     work on the LP E-cores included) is started as it is.
+ *
+ * Switches: --info (show the layout and what it would do, start nothing), --setup (offer the
+ * laptop profile again), --no-profile (never offer it), --find (choose the VODKA folder again),
+ * --gpu-timeout (offer the GPU timeout now), --undo-gpu-timeout (Windows' defaults again),
+ * --restore (stability level 0: the full-quality profile again).
+ *
+ * Plain C with no C runtime: kernel32, user32, comdlg32, advapi32 and shell32 only. Built by build.sh
+ * with clang and lld-link.
+ * GPL-3.0-or-later, like VODKA.
+ */
+#include <stddef.h>
+#include "topology.h"
+
+typedef void *HANDLE;
+typedef unsigned long DWORD; /* 32-bit on Windows (LLP64) */
+typedef unsigned short WORD;
+typedef int BOOL;
+typedef unsigned long long ULONG_PTR;
+#define WINAPI __stdcall
+#define IMPORT __declspec(dllimport)
+
+typedef struct {
+    DWORD cb;
+    wchar_t *lpReserved, *lpDesktop, *lpTitle;
+    DWORD dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute, dwFlags;
+    WORD wShowWindow, cbReserved2;
+    unsigned char *lpReserved2;
+    HANDLE hStdInput, hStdOutput, hStdError;
+} STARTUPINFOW;
+typedef struct {
+    HANDLE hProcess, hThread;
+    DWORD dwProcessId, dwThreadId;
+} PROCESS_INFORMATION;
+typedef struct {
+    unsigned char ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag;
+    DWORD BatteryLifeTime, BatteryFullLifeTime;
+} SYSTEM_POWER_STATUS;
+typedef struct {
+    DWORD low, high;
+} FILETIME_;
+typedef struct {
+    DWORD dwFileAttributes;
+    FILETIME_ ftCreationTime, ftLastAccessTime, ftLastWriteTime;
+    DWORD nFileSizeHigh, nFileSizeLow, dwReserved0, dwReserved1;
+    wchar_t cFileName[260];
+    wchar_t cAlternateFileName[14];
+} WIN32_FIND_DATAW;
+typedef struct {
+    DWORD lStructSize;
+    HANDLE hwndOwner, hInstance;
+    const wchar_t *lpstrFilter;
+    wchar_t *lpstrCustomFilter;
+    DWORD nMaxCustFilter, nFilterIndex;
+    wchar_t *lpstrFile;
+    DWORD nMaxFile;
+    wchar_t *lpstrFileTitle;
+    DWORD nMaxFileTitle;
+    const wchar_t *lpstrInitialDir, *lpstrTitle;
+    DWORD Flags;
+    WORD nFileOffset, nFileExtension;
+    const wchar_t *lpstrDefExt;
+    ULONG_PTR lCustData;
+    void *lpfnHook;
+    const wchar_t *lpTemplateName;
+    void *pvReserved;
+    DWORD dwReserved, FlagsEx;
+} OPENFILENAMEW;
+typedef struct {
+    DWORD dwSize, cntUsage, th32ProcessID;
+    ULONG_PTR th32DefaultHeapID;
+    DWORD th32ModuleID, cntThreads, th32ParentProcessID;
+    long pcPriClassBase;
+    DWORD dwFlags;
+    wchar_t szExeFile[260];
+} PROCESSENTRY32W;
+
+_Static_assert(sizeof(wchar_t) == 2, "UTF-16 wchar_t");
+_Static_assert(sizeof(DWORD) == 4, "DWORD");
+_Static_assert(sizeof(STARTUPINFOW) == 104, "STARTUPINFOW");
+_Static_assert(sizeof(PROCESS_INFORMATION) == 24, "PROCESS_INFORMATION");
+_Static_assert(sizeof(SYSTEM_POWER_STATUS) == 12, "SYSTEM_POWER_STATUS");
+_Static_assert(sizeof(PROCESSENTRY32W) == 568, "PROCESSENTRY32W");
+_Static_assert(sizeof(WIN32_FIND_DATAW) == 592, "WIN32_FIND_DATAW");
+typedef struct {
+    DWORD cbSize;
+    unsigned long fMask;
+    HANDLE hwnd;
+    const wchar_t *lpVerb, *lpFile, *lpParameters, *lpDirectory;
+    int nShow;
+    HANDLE hInstApp;
+    void *lpIDList;
+    const wchar_t *lpClass;
+    HANDLE hkeyClass;
+    DWORD dwHotKey;
+    HANDLE hIconOrMonitor, hProcess;
+} SHELLEXECUTEINFOW;
+_Static_assert(sizeof(OPENFILENAMEW) == 152, "OPENFILENAMEW");
+_Static_assert(sizeof(SHELLEXECUTEINFOW) == 112, "SHELLEXECUTEINFOW");
+_Static_assert(offsetof(SHELLEXECUTEINFOW, hProcess) == 104, "SHELLEXECUTEINFOW.hProcess");
+
+IMPORT DWORD WINAPI GetModuleFileNameW(HANDLE, wchar_t *, DWORD);
+IMPORT BOOL WINAPI GetLogicalProcessorInformationEx(int, void *, DWORD *);
+IMPORT BOOL WINAPI SetEnvironmentVariableW(const wchar_t *, const wchar_t *);
+IMPORT BOOL WINAPI CreateProcessW(const wchar_t *, wchar_t *, void *, void *, BOOL, DWORD, void *, const wchar_t *,
+                                  STARTUPINFOW *, PROCESS_INFORMATION *);
+IMPORT BOOL WINAPI SetProcessAffinityMask(HANDLE, ULONG_PTR);
+IMPORT DWORD WINAPI ResumeThread(HANDLE);
+IMPORT BOOL WINAPI CloseHandle(HANDLE);
+IMPORT void WINAPI ExitProcess(unsigned int);
+IMPORT DWORD WINAPI GetFileAttributesW(const wchar_t *);
+IMPORT wchar_t *WINAPI GetCommandLineW(void);
+IMPORT BOOL WINAPI GetSystemPowerStatus(SYSTEM_POWER_STATUS *);
+IMPORT HANDLE WINAPI CreateToolhelp32Snapshot(DWORD, DWORD);
+IMPORT BOOL WINAPI Process32FirstW(HANDLE, PROCESSENTRY32W *);
+IMPORT BOOL WINAPI Process32NextW(HANDLE, PROCESSENTRY32W *);
+IMPORT DWORD WINAPI WaitForSingleObject(HANDLE, DWORD);
+IMPORT BOOL WINAPI GetExitCodeProcess(HANDLE, DWORD *);
+IMPORT unsigned int WINAPI GetSystemDirectoryW(wchar_t *, unsigned int);
+IMPORT HANDLE WINAPI CreateFileW(const wchar_t *, DWORD, DWORD, void *, DWORD, DWORD, HANDLE);
+IMPORT unsigned int WINAPI SetErrorMode(unsigned int);
+IMPORT BOOL WINAPI WriteFile(HANDLE, const void *, DWORD, DWORD *, void *);
+IMPORT HANDLE WINAPI FindFirstFileW(const wchar_t *, WIN32_FIND_DATAW *);
+IMPORT BOOL WINAPI FindNextFileW(HANDLE, WIN32_FIND_DATAW *);
+IMPORT BOOL WINAPI FindClose(HANDLE);
+IMPORT DWORD WINAPI GetEnvironmentVariableW(const wchar_t *, wchar_t *, DWORD);
+IMPORT DWORD WINAPI GetPrivateProfileStringW(const wchar_t *, const wchar_t *, const wchar_t *, wchar_t *, DWORD,
+                                             const wchar_t *);
+IMPORT BOOL WINAPI WritePrivateProfileStringW(const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *);
+IMPORT int WINAPI MessageBoxW(HANDLE, const wchar_t *, const wchar_t *, unsigned int);
+IMPORT BOOL WINAPI GetOpenFileNameW(OPENFILENAMEW *);
+IMPORT long WINAPI RegGetValueW(HANDLE, const wchar_t *, const wchar_t *, DWORD, DWORD *, void *, DWORD *);
+IMPORT BOOL WINAPI ShellExecuteExW(SHELLEXECUTEINFOW *);
+IMPORT BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *);
+IMPORT BOOL WINAPI SetFilePointerEx(HANDLE, long long, long long *, DWORD);
+IMPORT BOOL WINAPI GetFileSizeEx(HANDLE, long long *);
+IMPORT void WINAPI GetSystemTimeAsFileTime(FILETIME_ *);
+IMPORT DWORD WINAPI GetLastError(void);
+
+#define INVALID_HANDLE ((HANDLE)(long long)-1)
+#define INVALID_ATTRIBUTES 0xFFFFFFFFu
+#define CREATE_SUSPENDED 0x00000004u
+#define CREATE_NO_WINDOW 0x08000000u
+#define MB_OK 0x0u
+#define MB_YESNO 0x4u
+#define MB_YESNOCANCEL 0x3u
+#define MB_ICONERROR 0x10u
+#define MB_ICONQUESTION 0x20u
+#define MB_ICONWARNING 0x30u
+#define MB_ICONINFORMATION 0x40u
+#define IDYES 6
+#define IDCANCEL 2
+
+/* Without a C runtime the compiler may still call these for struct copies and zeroing. */
+void *memset(void *d, int c, size_t n) {
+    volatile unsigned char *p = (volatile unsigned char *)d;
+    while (n--) *p++ = (unsigned char)c;
+    return d;
+}
+void *memcpy(void *d, const void *s, size_t n) {
+    volatile unsigned char *p = (volatile unsigned char *)d;
+    const unsigned char *q = (const unsigned char *)s;
+    while (n--) *p++ = *q++;
+    return d;
+}
+
+static const wchar_t TITLE[] = L"VODKA \x00b7 Intel Core Ultra";
+
+/* --- wide strings in fixed buffers (static: no stack probes, no heap) ------------------------ */
+
+#define PATH_CHARS 1024
+#define TEXT_CHARS 4096
+static wchar_t self_dir[PATH_CHARS], vodka_dir[PATH_CHARS], ini_path[PATH_CHARS];
+static wchar_t launcher_path[PATH_CHARS], script_path[PATH_CHARS];
+static wchar_t marker_path[PATH_CHARS], log_path[PATH_CHARS], powershell_path[PATH_CHARS];
+static wchar_t command[TEXT_CHARS], text[TEXT_CHARS];
+static wchar_t crash_log[PATH_CHARS];
+static int patched; /* vodka.exe has the Core Ultra patches (patched_build) */
+
+static size_t wlen(const wchar_t *s) { size_t n = 0; while (s[n]) n++; return n; }
+
+static void wset(wchar_t *d, size_t cap, const wchar_t *s) {
+    size_t i = 0;
+    while (s[i] && i + 1 < cap) { d[i] = s[i]; i++; }
+    d[i] = 0;
+}
+
+static void wcat(wchar_t *d, size_t cap, const wchar_t *s) {
+    size_t n = wlen(d), i = 0;
+    while (s[i] && n + 1 < cap) d[n++] = s[i++];
+    d[n] = 0;
+}
+
+static void wcat_uint(wchar_t *d, size_t cap, unsigned v) {
+    wchar_t digits[12];
+    int n = 0;
+    do { digits[n++] = (wchar_t)(L'0' + v % 10); v /= 10; } while (v && n < 11);
+    {
+        wchar_t out[12];
+        int i;
+        for (i = 0; i < n; i++) out[i] = digits[n - 1 - i];
+        out[n] = 0;
+        wcat(d, cap, out);
+    }
+}
+
+static void wcat_u64(wchar_t *d, size_t cap, u64 v) {
+    wchar_t digits[24], out[24];
+    int n = 0, i;
+    do { digits[n++] = (wchar_t)(L'0' + v % 10); v /= 10; } while (v && n < 23);
+    for (i = 0; i < n; i++) out[i] = digits[n - 1 - i];
+    out[n] = 0;
+    wcat(d, cap, out);
+}
+
+static u64 parse_u64(const wchar_t *s) {
+    u64 v = 0;
+    while (*s >= L'0' && *s <= L'9') v = v * 10 + (u64)(*s++ - L'0');
+    return v;
+}
+
+/* "0-3", "4-11, 13" */
+static void wcat_mask(wchar_t *d, size_t cap, u64 m) {
+    int i = 0, first = 1;
+    while (i < 64) {
+        int start;
+        if (!((m >> i) & 1)) { i++; continue; }
+        start = i;
+        while (i < 64 && ((m >> i) & 1)) i++;
+        if (!first) wcat(d, cap, L", ");
+        first = 0;
+        wcat_uint(d, cap, (unsigned)start);
+        if (i - 1 != start) { wcat(d, cap, L"-"); wcat_uint(d, cap, (unsigned)(i - 1)); }
+    }
+    if (first) wcat(d, cap, L"none");
+}
+
+static wchar_t lower(wchar_t c) { return (c >= L'A' && c <= L'Z') ? (wchar_t)(c + 32) : c; }
+
+static int wsame_nocase(const wchar_t *a, const wchar_t *b) {
+    while (*a && *b) { if (lower(*a) != lower(*b)) return 0; a++; b++; }
+    return *a == *b;
+}
+
+static int has_arg(const wchar_t *line, const wchar_t *arg) {
+    size_t n = wlen(arg), i;
+    for (; *line; line++) {
+        for (i = 0; i < n && line[i] == arg[i]; i++) {}
+        if (i == n && (line[n] == 0 || line[n] == L' ' || line[n] == L'"')) return 1;
+    }
+    return 0;
+}
+
+static int exists(const wchar_t *path) { return GetFileAttributesW(path) != INVALID_ATTRIBUTES; }
+
+static void fail(const wchar_t *message) {
+    MessageBoxW(0, message, TITLE, MB_OK | MB_ICONERROR);
+    ExitProcess(1);
+}
+
+/* --- finding VODKA ------------------------------------------------------------------------- */
+
+#define ATTR_HIDDEN 0x2u
+#define ATTR_SYSTEM 0x4u
+#define ATTR_DIRECTORY 0x10u
+#define ATTR_REPARSE 0x400u
+
+static void with_slash(wchar_t *dir) {
+    size_t n = wlen(dir);
+    if (n > 0 && dir[n - 1] != L'\\' && n + 1 < PATH_CHARS) { dir[n] = L'\\'; dir[n + 1] = 0; }
+}
+
+/* A folder (ending in a backslash) with both vodka-launcher.exe and vodka.exe in it. */
+static int is_vodka_dir(const wchar_t *dir) {
+    wchar_t path[PATH_CHARS];
+    wset(path, PATH_CHARS, dir);
+    wcat(path, PATH_CHARS, L"vodka-launcher.exe");
+    if (!exists(path)) return 0;
+    wset(path, PATH_CHARS, dir);
+    wcat(path, PATH_CHARS, L"vodka.exe");
+    return exists(path);
+}
+
+/* Folders the search may still look at: a huge Downloads folder must not make it slow. */
+static int search_budget = 3000;
+
+/* Looks `depth` levels of folders under `base` (ending in a backslash) for VODKA; sets vodka_dir. */
+static int search_under(const wchar_t *base, int depth) {
+    wchar_t dir[PATH_CHARS];
+    WIN32_FIND_DATAW entry;
+    HANDLE find;
+    int seen = 0, found = 0;
+    if (!base[0]) return 0;
+    wset(dir, PATH_CHARS, base);
+    wcat(dir, PATH_CHARS, L"*");
+    find = FindFirstFileW(dir, &entry);
+    if (find == INVALID_HANDLE) return 0;
+    do {
+        const wchar_t *name = entry.cFileName;
+        if (!(entry.dwFileAttributes & ATTR_DIRECTORY)) continue;
+        if (entry.dwFileAttributes & (ATTR_HIDDEN | ATTR_SYSTEM | ATTR_REPARSE)) continue;
+        if (name[0] == L'.' && (name[1] == 0 || (name[1] == L'.' && name[2] == 0))) continue;
+        wset(dir, PATH_CHARS, base);
+        wcat(dir, PATH_CHARS, name);
+        wcat(dir, PATH_CHARS, L"\\");
+        if (--search_budget < 0) break;
+        if (is_vodka_dir(dir)) { wset(vodka_dir, PATH_CHARS, dir); found = 1; break; }
+        if (depth > 1 && search_under(dir, depth - 1)) { found = 1; break; }
+    } while (++seen < 500 && FindNextFileW(find, &entry));
+    FindClose(find);
+    return found;
+}
+
+/* `%NAME%` + `rest`, ending in a backslash; empty when the variable is unset. */
+static void from_env(wchar_t *d, const wchar_t *name, const wchar_t *rest) {
+    DWORD got = GetEnvironmentVariableW(name, d, PATH_CHARS - 64);
+    if (got == 0 || got >= PATH_CHARS - 64) { d[0] = 0; return; }
+    with_slash(d);
+    wcat(d, PATH_CHARS, rest);
+    with_slash(d);
+}
+
+static int search_usual_places(void) {
+    static const wchar_t *const under_profile[] = {L"Downloads", L"Desktop", L"OneDrive\\Desktop", L"Documents",
+                                                   L"OneDrive\\Documents", L"Games"};
+    static const wchar_t *const roots[] = {L"C:\\Games\\", L"D:\\Games\\", L"E:\\Games\\", L"D:\\", L"E:\\"};
+    wchar_t place[PATH_CHARS];
+    size_t i;
+    /* The folder above this one, and the folders beside this one (VODKA next to it on the Desktop). */
+    wset(place, PATH_CHARS, self_dir);
+    {
+        size_t n = wlen(place);
+        if (n > 0) n--; /* past the trailing backslash */
+        while (n > 0 && place[n - 1] != L'\\') n--;
+        place[n] = 0;
+    }
+    if (place[0] && (is_vodka_dir(place) ? (wset(vodka_dir, PATH_CHARS, place), 1) : search_under(place, 2))) return 1;
+    for (i = 0; i < sizeof under_profile / sizeof under_profile[0]; i++) {
+        from_env(place, L"USERPROFILE", under_profile[i]);
+        if (place[0] && exists(place) && search_under(place, 2)) return 1;
+    }
+    for (i = 0; i < sizeof roots / sizeof roots[0]; i++)
+        if (exists(roots[i]) && search_under(roots[i], roots[i][3] ? 2 : 1)) return 1;
+    return 0;
+}
+
+/* Asks for vodka-launcher.exe with Windows' file picker; sets vodka_dir. */
+static int pick_vodka(void) {
+    static wchar_t picked[PATH_CHARS];
+    OPENFILENAMEW ofn;
+    size_t n;
+    memset(&ofn, 0, sizeof ofn);
+    picked[0] = 0;
+    ofn.lStructSize = sizeof ofn;
+    ofn.lpstrFilter = L"VODKA launcher (vodka-launcher.exe)\0vodka-launcher.exe\0\0";
+    ofn.lpstrFile = picked;
+    ofn.nMaxFile = PATH_CHARS;
+    ofn.lpstrTitle = L"Where is VODKA? Choose vodka-launcher.exe";
+    ofn.Flags = 0x00080000u /* EXPLORER */ | 0x1000u /* FILEMUSTEXIST */ | 0x800u /* PATHMUSTEXIST */ |
+                0x8u /* NOCHANGEDIR */ | 0x4u /* HIDEREADONLY */;
+    if (!GetOpenFileNameW(&ofn)) return 0;
+    n = wlen(picked);
+    while (n > 0 && picked[n - 1] != L'\\') n--;
+    if (!wsame_nocase(picked + n, L"vodka-launcher.exe")) return 0;
+    picked[n] = 0;
+    if (!is_vodka_dir(picked)) {
+        MessageBoxW(0, L"That folder has vodka-launcher.exe but no vodka.exe. Choose the vodka-launcher.exe in your "
+                       L"complete VODKA folder (the one with vodka.exe and shader-replace).",
+                    TITLE, MB_OK | MB_ICONWARNING);
+        return 0;
+    }
+    wset(vodka_dir, PATH_CHARS, picked);
+    return 1;
+}
+
+/* Remembers vodka_dir in VODKA-CoreUltra.ini, made UTF-16 first so any path is kept as it is. */
+static void remember_vodka(void) {
+    if (!exists(ini_path)) {
+        static const unsigned char bom[2] = {0xFF, 0xFE};
+        DWORD wrote = 0;
+        HANDLE f = CreateFileW(ini_path, 0x40000000u, 0, 0, 1 /* CREATE_NEW */, 0x80, 0);
+        if (f == INVALID_HANDLE) return;
+        WriteFile(f, bom, 2, &wrote, 0);
+        CloseHandle(f);
+    }
+    WritePrivateProfileStringW(L"VODKA", L"Folder", vodka_dir, ini_path);
+}
+
+/* Sets vodka_dir, or quits. */
+static void find_vodka(int choose_again) {
+    if (!choose_again) {
+        if (is_vodka_dir(self_dir)) { wset(vodka_dir, PATH_CHARS, self_dir); return; }
+        GetPrivateProfileStringW(L"VODKA", L"Folder", L"", vodka_dir, PATH_CHARS - 2, ini_path);
+        with_slash(vodka_dir);
+        if (vodka_dir[0] && is_vodka_dir(vodka_dir)) return;
+        vodka_dir[0] = 0;
+        if (search_usual_places()) {
+            wset(text, TEXT_CHARS, L"Found VODKA in:\n");
+            wcat(text, TEXT_CHARS, vodka_dir);
+            wcat(text, TEXT_CHARS, L"\n\nUse this copy? It is remembered for next time (VODKA-CoreUltra.exe --find "
+                                   L"chooses again).\n\nNo: choose another vodka-launcher.exe.");
+            if (MessageBoxW(0, text, TITLE, MB_YESNO | MB_ICONQUESTION) == IDYES) { remember_vodka(); return; }
+        } else {
+            MessageBoxW(0, L"VODKA isn't next to this program or in the usual places.\n\nIn the next window, choose "
+                           L"vodka-launcher.exe in your VODKA folder. It is remembered for next time.",
+                        TITLE, MB_OK | MB_ICONINFORMATION);
+        }
+    }
+    if (pick_vodka()) { remember_vodka(); return; }
+    ExitProcess(0);
+}
+
+/* --- the processor ------------------------------------------------------------------------- */
+
+static u64 core_words[4096], cache_words[4096]; /* 32 KiB each, 8-byte aligned for the masks */
+
+static Kinds read_kinds(void) {
+    Topology t;
+    DWORD core_len = sizeof core_words, cache_len = sizeof cache_words;
+    Kinds none;
+    memset(&none, 0, sizeof none);
+    if (!GetLogicalProcessorInformationEx(0 /* RelationProcessorCore */, core_words, &core_len)) return none;
+    topo_read_cores(&t, (const u8 *)core_words, (u32)core_len);
+    t.l3s = 0;
+    if (GetLogicalProcessorInformationEx(2 /* RelationCache */, cache_words, &cache_len))
+        topo_read_l3(&t, (const u8 *)cache_words, (u32)cache_len);
+    return topo_kinds(&t);
+}
+
+static void describe(wchar_t *d, const Kinds *k) {
+    wset(d, TEXT_CHARS, L"Processor layout: ");
+    wcat_uint(d, TEXT_CHARS, (unsigned)k->fastest_cores);
+    wcat(d, TEXT_CHARS, L" P-cores (");
+    wcat_mask(d, TEXT_CHARS, k->fastest);
+    wcat(d, TEXT_CHARS, L"), ");
+    wcat_uint(d, TEXT_CHARS, (unsigned)k->sharing_cores);
+    wcat(d, TEXT_CHARS, L" E-cores sharing their L3 (");
+    wcat_mask(d, TEXT_CHARS, k->sharing);
+    wcat(d, TEXT_CHARS, L"), ");
+    wcat_uint(d, TEXT_CHARS, (unsigned)k->island_cores);
+    wcat(d, TEXT_CHARS, L" LP E-cores on the low-power island (");
+    wcat_mask(d, TEXT_CHARS, k->island);
+    wcat(d, TEXT_CHARS, L").\n\n");
+    if (k->game && patched) {
+        wcat(d, TEXT_CHARS, L"This VODKA is built with the Core Ultra patches: it places the game on the P- and E-cores and "
+                            L"its background work on the LP E-cores itself, so it is started as it is.");
+    } else if (k->game) {
+        wcat(d, TEXT_CHARS, L"VODKA will run on the ");
+        wcat_uint(d, TEXT_CHARS, (unsigned)topo_bits(k->game));
+        wcat(d, TEXT_CHARS, L" P- and E-cores (processors ");
+        wcat_mask(d, TEXT_CHARS, k->game);
+        wcat(d, TEXT_CHARS, L"), off the low-power island, with LARP_CORES=free and ");
+        wcat_uint(d, TEXT_CHARS, (unsigned)k->translators);
+        wcat(d, TEXT_CHARS, L" command-list translators.");
+    } else {
+        wcat(d, TEXT_CHARS, L"VODKA's own core placement is already right for this processor; nothing is changed.");
+    }
+}
+
+/* --- a VODKA built with the Core Ultra patches ---------------------------------------------- */
+
+/* Whether vodka.exe in vodka_dir places its own threads on hybrid laptop chips (the Core Ultra
+   patches: its text names LARP_CORES_MIN, which no upstream build has). Such a build is started
+   as it is: restricting it from outside would take the low-power island from its background work. */
+static int patched_build(void) {
+    static char chunk[1 << 20];
+    static const char needle[] = "LARP_CORES_MIN";
+    const size_t m = sizeof needle - 1;
+    wchar_t path[PATH_CHARS];
+    size_t keep = 0;
+    DWORD got = 0;
+    int found = 0;
+    HANDLE f;
+    wset(path, PATH_CHARS, vodka_dir);
+    wcat(path, PATH_CHARS, L"vodka.exe");
+    f = CreateFileW(path, 0x80000000u /* GENERIC_READ */, 7, 0, 3 /* OPEN_EXISTING */, 0x08000000u /* SEQUENTIAL */, 0);
+    if (f == INVALID_HANDLE) return 0;
+    while (!found && ReadFile(f, chunk + keep, (DWORD)(sizeof chunk - keep), &got, 0) && got > 0) {
+        size_t n = keep + got, i, j;
+        for (i = 0; i + m <= n && !found; i++) {
+            for (j = 0; j < m && chunk[i + j] == needle[j]; j++) {}
+            found = j == m;
+        }
+        /* The last m - 1 bytes may start the needle: keep them for the next read. */
+        keep = n < m - 1 ? n : m - 1;
+        memcpy(chunk, chunk + n - keep, keep);
+    }
+    CloseHandle(f);
+    return found;
+}
+
+/* --- running programs, power -------------------------------------------------------------- */
+
+static int running(const wchar_t *exe) {
+    PROCESSENTRY32W entry;
+    HANDLE snap = CreateToolhelp32Snapshot(2 /* TH32CS_SNAPPROCESS */, 0);
+    int found = 0;
+    if (snap == INVALID_HANDLE) return 0;
+    memset(&entry, 0, sizeof entry);
+    entry.dwSize = sizeof entry;
+    if (Process32FirstW(snap, &entry)) {
+        do {
+            if (wsame_nocase(entry.szExeFile, exe)) { found = 1; break; }
+        } while (Process32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+static int on_battery(void) {
+    SYSTEM_POWER_STATUS s;
+    if (!GetSystemPowerStatus(&s)) return 0;
+    if ((s.BatteryFlag & 128) || s.BatteryFlag == 255) return 0; /* no battery / unknown */
+    return s.ACLineStatus == 0;
+}
+
+/* --- remembered state (VODKA-CoreUltra.ini) ------------------------------------------------ */
+
+static u64 ini_u64(const wchar_t *section, const wchar_t *key) {
+    wchar_t value[32];
+    GetPrivateProfileStringW(section, key, L"", value, 32, ini_path);
+    return parse_u64(value);
+}
+
+static void ini_set_u64(const wchar_t *section, const wchar_t *key, u64 v) {
+    wchar_t value[32];
+    value[0] = 0;
+    wcat_u64(value, 32, v);
+    WritePrivateProfileStringW(section, key, value, ini_path);
+}
+
+static u64 now_filetime(void) {
+    FILETIME_ t;
+    GetSystemTimeAsFileTime(&t);
+    return ((u64)t.high << 32) | t.low;
+}
+
+#define FILETIME_DAY 864000000000ull
+
+/* --- Windows' GPU timeout (TDR) ------------------------------------------------------------ */
+
+#define HKLM ((HANDLE)(long long)(int)0x80000002)
+#define GRAPHICS_DRIVERS L"SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers"
+#define TDR_WANTED 10u
+
+/* Seconds Windows lets one GPU job run before it resets the GPU (TdrDelay; 2 when unset). */
+static DWORD tdr_delay(void) {
+    DWORD value = 0, size = sizeof value;
+    if (RegGetValueW(HKLM, GRAPHICS_DRIVERS, L"TdrDelay", 0x10 /* RRF_RT_REG_DWORD */, 0, &value, &size) != 0)
+        return 2;
+    return value;
+}
+
+/* Runs cmd.exe /c <arguments> as administrator (Windows asks); 1 when it ran and succeeded. */
+static int run_elevated(const wchar_t *arguments) {
+    SHELLEXECUTEINFOW info;
+    static wchar_t cmd[PATH_CHARS];
+    DWORD code = 1;
+    if (!GetSystemDirectoryW(cmd, PATH_CHARS - 16)) return 0;
+    wcat(cmd, PATH_CHARS, L"\\cmd.exe");
+    memset(&info, 0, sizeof info);
+    info.cbSize = sizeof info;
+    info.fMask = 0x40 /* SEE_MASK_NOCLOSEPROCESS */ | 0x100 /* SEE_MASK_NOASYNC */;
+    info.lpVerb = L"runas";
+    info.lpFile = cmd;
+    info.lpParameters = arguments;
+    info.nShow = 0; /* SW_HIDE */
+    if (!ShellExecuteExW(&info) || !info.hProcess) return 0; /* declined (ERROR_CANCELLED) or failed */
+    WaitForSingleObject(info.hProcess, 60000);
+    if (!GetExitCodeProcess(info.hProcess, &code)) code = 1;
+    CloseHandle(info.hProcess);
+    return code == 0;
+}
+
+/* Offers the longer GPU timeout; returns 1 when it was raised (Windows must restart before it applies). */
+static int offer_gpu_timeout(int after_crash) {
+    DWORD now = tdr_delay();
+    wset(text, TEXT_CHARS, after_crash ? L"The last run ended with a GPU reset (Device Removed / Device Hung).\n\n" : L"");
+    wcat(text, TEXT_CHARS,
+         L"Windows resets any GPU whose work takes longer than ");
+    wcat_uint(text, TEXT_CHARS, (unsigned)now);
+    wcat(text, TEXT_CHARS,
+         L" seconds (TdrDelay). The Arc B390 shares the laptop's memory and power with the processor, and the "
+         L"game's first frames in the world (ray tracing structures for the whole city, new mesh pipelines) can take "
+         L"it longer than that: Windows then stops the game even though nothing is wrong.\n\n"
+         L"Raise the limit to 10 seconds (TdrDelay) and 20 seconds (TdrDdiDelay)?\n"
+         L"Windows asks for administrator approval; the change applies after Windows restarts. A real GPU fault is "
+         L"still caught, only later. Undo any time: VODKA-CoreUltra.exe --undo-gpu-timeout.\n\n"
+         L"Yes: raise it.   No: not now (asked again after the next GPU reset).   Cancel: quit.");
+    {
+        int answer = MessageBoxW(0, text, TITLE, MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (answer == IDCANCEL) ExitProcess(0);
+        if (answer != IDYES) return 0;
+    }
+    if (!run_elevated(L"/c reg add \"HKLM\\" GRAPHICS_DRIVERS L"\" /v TdrDelay /t REG_DWORD /d 10 /f && "
+                      L"reg add \"HKLM\\" GRAPHICS_DRIVERS L"\" /v TdrDdiDelay /t REG_DWORD /d 20 /f") ||
+        tdr_delay() < TDR_WANTED) {
+        MessageBoxW(0, L"The GPU timeout was not changed (administrator approval declined, or reg.exe failed).",
+                    TITLE, MB_OK | MB_ICONWARNING);
+        return 0;
+    }
+    return 1;
+}
+
+static void undo_gpu_timeout(void) {
+    if (MessageBoxW(0, L"Put Windows' GPU timeout back to its defaults (2 s and 5 s)? Administrator approval, then a "
+                       L"restart.", TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return;
+    if (run_elevated(L"/c reg delete \"HKLM\\" GRAPHICS_DRIVERS L"\" /v TdrDelay /f & "
+                     L"reg delete \"HKLM\\" GRAPHICS_DRIVERS L"\" /v TdrDdiDelay /f & exit /b 0") &&
+        tdr_delay() == 2)
+        MessageBoxW(0, L"Done. Restart Windows for it to apply.", TITLE, MB_OK | MB_ICONINFORMATION);
+    else
+        MessageBoxW(0, L"Nothing was changed.", TITLE, MB_OK | MB_ICONWARNING);
+}
+
+/* --- GPU resets in VODKA's crash log ------------------------------------------------------- */
+
+/* The newest crashes.log under %APPDATA%\app.skuza.vodka\data\*\ (or under LARP_DATA_DIR);
+   its last write time, or 0. */
+static u64 newest_crash_log(void) {
+    static wchar_t base[PATH_CHARS], pattern[PATH_CHARS], path[PATH_CHARS];
+    static WIN32_FIND_DATAW dir, file;
+    HANDLE dirs, one;
+    u64 newest = 0;
+    int pass;
+    crash_log[0] = 0;
+    for (pass = 0; pass < 2; pass++) {
+        DWORD got;
+        if (pass == 0) {
+            got = GetEnvironmentVariableW(L"LARP_DATA_DIR", base, PATH_CHARS - 64);
+        } else {
+            got = GetEnvironmentVariableW(L"APPDATA", base, PATH_CHARS - 64);
+            if (got && got < PATH_CHARS - 64) wcat(base, PATH_CHARS, L"\\app.skuza.vodka\\data");
+        }
+        if (!got || got >= PATH_CHARS - 64) continue;
+        with_slash(base);
+        wset(pattern, PATH_CHARS, base);
+        wcat(pattern, PATH_CHARS, L"*");
+        dirs = FindFirstFileW(pattern, &dir);
+        if (dirs == INVALID_HANDLE) continue;
+        do {
+            if (!(dir.dwFileAttributes & ATTR_DIRECTORY) || dir.cFileName[0] == L'.') continue;
+            wset(path, PATH_CHARS, base);
+            wcat(path, PATH_CHARS, dir.cFileName);
+            wcat(path, PATH_CHARS, L"\\crashes.log");
+            one = FindFirstFileW(path, &file);
+            if (one == INVALID_HANDLE) continue;
+            FindClose(one);
+            {
+                u64 t = ((u64)file.ftLastWriteTime.high << 32) | file.ftLastWriteTime.low;
+                if (t > newest) { newest = t; wset(crash_log, PATH_CHARS, path); }
+            }
+        } while (FindNextFileW(dirs, &dir));
+        FindClose(dirs);
+    }
+    return newest;
+}
+
+static int has_bytes(const char *hay, size_t n, const char *needle) {
+    size_t m = 0, i, j;
+    while (needle[m]) m++;
+    for (i = 0; i + m <= n; i++) {
+        for (j = 0; j < m; j++) {
+            char a = hay[i + j], b = needle[j];
+            if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+            if (a != b) break;
+        }
+        if (j == m) return 1;
+    }
+    return 0;
+}
+
+/* Whether the newest entry of crash_log is a GPU reset (0x887A0005 removed, 6 hung, 7 reset). */
+static int last_crash_is_gpu_reset(void) {
+    static char tail[8192];
+    DWORD got = 0;
+    long long size = 0;
+    size_t start = 0, i;
+    HANDLE f = CreateFileW(crash_log, 0x80000000u /* GENERIC_READ */, 7, 0, 3 /* OPEN_EXISTING */, 0x80, 0);
+    if (f == INVALID_HANDLE) return 0;
+    if (GetFileSizeEx(f, &size) && size > (long long)sizeof tail)
+        SetFilePointerEx(f, -(long long)sizeof tail, 0, 2 /* FILE_END */);
+    if (!ReadFile(f, tail, sizeof tail, &got, 0)) got = 0;
+    CloseHandle(f);
+    /* Entries start "unix time <seconds>, process <id>": look only at the last one. */
+    for (i = 0; i + 10 <= got; i++)
+        if (has_bytes(tail + i, 10, "UNIX TIME ")) start = i;
+    return has_bytes(tail + start, got - start, "887A0005") || has_bytes(tail + start, got - start, "887A0006") ||
+           has_bytes(tail + start, got - start, "887A0007");
+}
+
+/* A GPU reset logged after the last start through this program (or, the first time, in the last week)
+   that no dialog has dealt with yet. */
+static u64 unseen_gpu_reset(void) {
+    u64 logged = newest_crash_log();
+    u64 since = ini_u64(L"State", L"LastStart");
+    u64 seen = ini_u64(L"State", L"CrashSeen");
+    if (!since) since = now_filetime() - 7 * FILETIME_DAY;
+    if (seen > since) since = seen;
+    if (!logged || logged <= since || !last_crash_is_gpu_reset()) return 0;
+    return logged;
+}
+
+/* --- the laptop profile (Start-VODKA-CoreUltra.ps1) ---------------------------------------- */
+
+static unsigned stability_level(void) {
+    u64 level = ini_u64(L"Tuning", L"Stability");
+    return level > 2 ? 2u : (unsigned)level;
+}
+
+static int apply_profile(unsigned level) {
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 1;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    wset(command, TEXT_CHARS, L"\"");
+    wcat(command, TEXT_CHARS, powershell_path);
+    wcat(command, TEXT_CHARS, L"\" -NoProfile -ExecutionPolicy Bypass -File \"");
+    wcat(command, TEXT_CHARS, script_path);
+    wcat(command, TEXT_CHARS, L"\" -LauncherPath \"");
+    wcat(command, TEXT_CHARS, launcher_path);
+    wcat(command, TEXT_CHARS, L"\" -ApplyLaptopProfile -BestPerformance -NoStart -Stability ");
+    wcat_uint(command, TEXT_CHARS, level);
+    wcat(command, TEXT_CHARS, L" -LogPath \"");
+    wcat(command, TEXT_CHARS, log_path);
+    wcat(command, TEXT_CHARS, L"\"");
+    if (!CreateProcessW(powershell_path, command, 0, 0, 0, CREATE_NO_WINDOW, 0, self_dir, &si, &pi)) return 0;
+    WaitForSingleObject(pi.hProcess, 0xFFFFFFFFu);
+    if (!GetExitCodeProcess(pi.hProcess, &code)) code = 1;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code == 0;
+}
+
+static void write_marker(void) {
+    HANDLE f = CreateFileW(marker_path, 0x40000000u /* GENERIC_WRITE */, 0, 0, 2 /* CREATE_ALWAYS */, 0x80, 0);
+    if (f != INVALID_HANDLE) CloseHandle(f);
+}
+
+static void offer_profile(int update) {
+    int answer = MessageBoxW(
+        0,
+        update ? L"Apply the updated laptop profile (Arc stability update)?\n\n"
+                 L"New in it: async compute off and MFG-Unlocker off (both NVIDIA-tuned; the second GPU queue's "
+                 L"cross-queue waits are the riskiest path on a new Intel driver) and HDR off (this laptop's panel "
+                 L"is brighter and more vivid in SDR). Everything else is as before: Series S detail, ray tracing, "
+                 L"full draw distance and crowds, full textures with 32 GB, XeSS Quality, XeSS frame generation "
+                 L"2\x00d7 on a 30 fps base, Best performance power mode.\n\n"
+                 L"settings.ini and launcher-config.json are backed up first.\n\n"
+                 L"Yes: apply it.   No: keep your settings (not asked again).   Cancel: quit."
+               : L"Apply the laptop profile now?\n\n"
+                 L"It keeps the game's look and makes it run steadily on this laptop: Series S detail, ray tracing, "
+                 L"full draw distance and crowds, full textures with 32 GB of memory; output matched to a 16:10 "
+                 L"screen; XeSS Quality with matched texture sharpness; XeSS frame generation 2\x00d7 on a 30 fps base "
+                 L"(a locked 60); async compute, MFG-Unlocker and HDR off for the Arc GPU; and Windows' Best "
+                 L"performance power mode.\n\n"
+                 L"settings.ini and launcher-config.json are backed up first.\n\n"
+                 L"Yes: apply it, then start VODKA.   No: just start VODKA (not asked again).   Cancel: quit.\n"
+                 L"(Run VODKA-CoreUltra.exe --setup to be asked again.)",
+        TITLE, MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (answer == IDCANCEL) ExitProcess(0);
+    if (answer == IDYES) {
+        if (apply_profile(stability_level())) {
+            write_marker();
+            MessageBoxW(0, L"Laptop profile applied. Backups were saved beside settings.ini and launcher-config.json.",
+                        TITLE, MB_OK | MB_ICONINFORMATION);
+        } else {
+            wset(text, TEXT_CHARS, L"The laptop profile was not applied; VODKA starts with its current settings.\n\nWhat happened is in:\n");
+            wcat(text, TEXT_CHARS, log_path);
+            MessageBoxW(0, text, TITLE, MB_OK | MB_ICONWARNING);
+        }
+    } else {
+        write_marker();
+    }
+}
+
+/* --- start ------------------------------------------------------------------------------- */
+
+static void start_launcher(const Kinds *k) {
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    if (k->game && !patched) {
+        wchar_t count[12];
+        count[0] = 0;
+        wcat_uint(count, 12, (unsigned)k->translators);
+        SetEnvironmentVariableW(L"LARP_CORES", L"free");
+        SetEnvironmentVariableW(L"LARP_THIN_THREADS", count);
+    }
+    /* Neither is one of the launcher's own LARP_ keys, so both reach vodka.exe. */
+    if (stability_level() >= 1) SetEnvironmentVariableW(L"LARP_ONE_QUEUE", L"1");
+    if (ini_u64(L"State", L"Diagnose")) SetEnvironmentVariableW(L"LARP_D3D12_DRED", L"hw");
+    wset(command, TEXT_CHARS, L"\"");
+    wcat(command, TEXT_CHARS, launcher_path);
+    wcat(command, TEXT_CHARS, L"\"");
+    if (!CreateProcessW(launcher_path, command, 0, 0, 0, (k->game && !patched) ? CREATE_SUSPENDED : 0, 0, vodka_dir, &si, &pi))
+        fail(L"vodka-launcher.exe would not start.");
+    if (k->game && !patched) {
+        /* Before its first instruction: the launcher, its WebView and vodka.exe all inherit it. */
+        SetProcessAffinityMask(pi.hProcess, (ULONG_PTR)k->game);
+        ResumeThread(pi.hThread);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    ini_set_u64(L"State", L"LastStart", now_filetime());
+    WritePrivateProfileStringW(L"State", L"Diagnose", L"0", ini_path);
+}
+
+static void set_level(unsigned level) {
+    if (!apply_profile(level)) {
+        wset(text, TEXT_CHARS, L"The settings were not changed; VODKA starts with its current settings.\n\nWhat happened is in:\n");
+        wcat(text, TEXT_CHARS, log_path);
+        MessageBoxW(0, text, TITLE, MB_OK | MB_ICONWARNING);
+        return;
+    }
+    ini_set_u64(L"Tuning", L"Stability", level);
+    write_marker();
+}
+
+static const wchar_t *const LEVEL_TEXT[3] = {
+    L"Level 0: the full-quality laptop profile.",
+    L"Level 1: the full-quality profile, with the game's compute work run on the graphics queue "
+    L"(LARP_ONE_QUEUE=1): no change to the picture, a little less speed in busy scenes.",
+    L"Level 2: level 1 plus XeSS Balanced (a lower internal resolution, sharpened back up) and textures one "
+    L"level down: a lighter load on the shared memory and GPU.",
+};
+
+/* After a GPU reset: the next step that is not taken yet. Returns 1 when Windows must restart first. */
+static int after_gpu_reset(u64 logged, int profile_ready) {
+    unsigned level = stability_level();
+    int restart = 0;
+    ini_set_u64(L"State", L"CrashSeen", logged);
+    WritePrivateProfileStringW(L"State", L"Diagnose", L"1", ini_path);
+    if (tdr_delay() < TDR_WANTED) {
+        restart = offer_gpu_timeout(1);
+    } else if (!profile_ready) {
+        /* The updated profile is offered first (offer_profile). */
+    } else if (level < 2) {
+        wset(text, TEXT_CHARS,
+             L"The last run ended with a GPU reset, with the GPU timeout already raised.\n\nTry the next stability level?\n\n");
+        wcat(text, TEXT_CHARS, LEVEL_TEXT[level + 1]);
+        wcat(text, TEXT_CHARS,
+             L"\n\nThe next run also records where the GPU stopped (DRED) in crashes.log, so a fault can be found; "
+             L"it may build more shaders while it loads.\n\n"
+             L"VODKA-CoreUltra.exe --restore goes back to level 0.\n\n"
+             L"Yes: step down.   No: keep these settings.   Cancel: quit.");
+        {
+            int answer = MessageBoxW(0, text, TITLE, MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (answer == IDCANCEL) ExitProcess(0);
+            if (answer == IDYES) set_level(level + 1);
+        }
+    } else {
+        wset(text, TEXT_CHARS,
+             L"The last run ended with a GPU reset at the steadiest level (2), with the GPU timeout raised.\n\n"
+             L"That points at a fault in the GPU driver or in VODKA itself rather than at load: update the Intel "
+             L"graphics driver (Intel Graphics Software, or intel.com/arc), and update VODKA from its launcher. "
+             L"This run records where the GPU stopped (DRED) in:\n");
+        wcat(text, TEXT_CHARS, crash_log);
+        MessageBoxW(0, text, TITLE, MB_OK | MB_ICONINFORMATION);
+    }
+    return restart;
+}
+
+void WINAPI start(void) {
+    const wchar_t *line = GetCommandLineW();
+    Kinds k;
+    size_t n;
+    DWORD got;
+    /* No "There is no disk in the drive" box while looking at empty card readers or disc drives. */
+    SetErrorMode(0x0001u /* SEM_FAILCRITICALERRORS */ | 0x8000u /* SEM_NOOPENFILEERRORBOX */);
+    got = GetModuleFileNameW(0, self_dir, PATH_CHARS);
+    if (got == 0 || got >= PATH_CHARS) fail(L"Could not find this program's folder.");
+    n = wlen(self_dir);
+    while (n > 0 && self_dir[n - 1] != L'\\') n--;
+    self_dir[n] = 0; /* "C:\...\VODKA\" */
+
+    wset(ini_path, PATH_CHARS, self_dir); wcat(ini_path, PATH_CHARS, L"VODKA-CoreUltra.ini");
+    wset(script_path, PATH_CHARS, self_dir); wcat(script_path, PATH_CHARS, L"Start-VODKA-CoreUltra.ps1");
+    wset(marker_path, PATH_CHARS, self_dir); wcat(marker_path, PATH_CHARS, L"VODKA-CoreUltra.profile-v2");
+    wset(log_path, PATH_CHARS, self_dir); wcat(log_path, PATH_CHARS, L"VODKA-CoreUltra-profile.log");
+    if (!GetSystemDirectoryW(powershell_path, PATH_CHARS - 64)) powershell_path[0] = 0;
+    wcat(powershell_path, PATH_CHARS, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+
+    k = read_kinds();
+
+    if (has_arg(line, L"--undo-gpu-timeout")) {
+        undo_gpu_timeout();
+        ExitProcess(0);
+    }
+    if (has_arg(line, L"--info")) {
+        find_vodka(0);
+        patched = patched_build();
+        describe(text, &k);
+        MessageBoxW(0, text, TITLE, MB_OK | MB_ICONINFORMATION);
+        ExitProcess(0);
+    }
+    find_vodka(has_arg(line, L"--find"));
+    patched = patched_build();
+    wset(launcher_path, PATH_CHARS, vodka_dir);
+    wcat(launcher_path, PATH_CHARS, L"vodka-launcher.exe");
+    if (running(L"vodka-launcher.exe") || running(L"vodka.exe"))
+        fail(L"VODKA is already running. Close the launcher and the game, then start VODKA-CoreUltra.exe again, "
+             L"so the tuning applies.");
+    if (on_battery() &&
+        MessageBoxW(0, L"The laptop is on battery: Windows holds the processor and GPU far below their plugged-in "
+                       L"clocks, and the game will run much slower.\n\nStart anyway?",
+                    TITLE, MB_YESNO | MB_ICONWARNING) != IDYES)
+        ExitProcess(0);
+    {
+        int can_profile = exists(script_path) && exists(powershell_path);
+        int restart = 0, offered = 0;
+        u64 logged = unseen_gpu_reset();
+        if (can_profile && has_arg(line, L"--restore")) {
+            set_level(0);
+            MessageBoxW(0, LEVEL_TEXT[0], TITLE, MB_OK | MB_ICONINFORMATION);
+        }
+        if (can_profile && !has_arg(line, L"--no-profile") && (has_arg(line, L"--setup") || !exists(marker_path))) {
+            static wchar_t old_marker[PATH_CHARS];
+            wset(old_marker, PATH_CHARS, self_dir);
+            wcat(old_marker, PATH_CHARS, L"VODKA-CoreUltra.profile-done");
+            offer_profile(exists(old_marker));
+            offered = 1;
+        }
+        /* A profile offered just now has not been tried yet: no stepping down before it has. */
+        if (logged) restart = after_gpu_reset(logged, !offered && (exists(marker_path) || !can_profile));
+        else if (has_arg(line, L"--gpu-timeout")) restart = offer_gpu_timeout(0);
+        if (restart) {
+            MessageBoxW(0, L"GPU timeout raised. Restart Windows, then start VODKA with VODKA-CoreUltra.exe again.",
+                        TITLE, MB_OK | MB_ICONINFORMATION);
+            ExitProcess(0);
+        }
+    }
+
+    start_launcher(&k);
+    ExitProcess(0);
+}

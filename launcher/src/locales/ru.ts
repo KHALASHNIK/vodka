@@ -1209,5 +1209,9 @@ export default {
   "{0}/{1} Verified": "Проверено {0}/{1}",
   "{0}/{1} runtimes verified": "Проверено компонентов: {0}/{1}",
   "−1 Level": "−1 уровень",
-  "−2 Levels": "−2 уровня"
+  "−2 Levels": "−2 уровня",
+  "Texture Sharpness with Upscaler": "Чёткость текстур с апскейлером",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "Сохраняет чёткость текстур, когда апскейлер рендерит ниже выходного разрешения. Более сильная настройка может мерцать.",
+  "CPU Core Placement": "Распределение по ядрам ЦП",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "Какие ядра процессора выполняют игру. «Авто» добавляет E-ядра на чипах с малым числом P-ядер и не использует ядра с низким энергопотреблением."
 } satisfies Record<string, string>

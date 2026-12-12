@@ -33,6 +33,7 @@ import {
   type SegmentedOption,
 } from './controls'
 import { getLanguage, LAUNCHER_LANGUAGES, setLanguage, t } from './i18n'
+import { FULL_TEXTURES_RAM_GB, laptopProfile } from './laptopProfile'
 import {
   applyThemeToDocument,
   buildThemeForPreset,
@@ -253,6 +254,36 @@ function isNvidiaGpu(): boolean {
 
 function isIntelGpu(): boolean {
   return Boolean(hardware?.gpu && /\bintel\b|\barc\b/i.test(hardware.gpu))
+}
+
+/** The GPU shares the PC's memory (Intel Arc B390 on a Core Ultra X9, AMD APUs). */
+function isIntegratedGpu(): boolean {
+  return Boolean(hardware?.integratedGpu)
+}
+
+/** "Core Ultra X9 388H" from "Intel(R) Core(TM) Ultra X9 388H". */
+function compactCpuName(name: string | null | undefined): string {
+  if (!name) return ''
+  return name
+    .replace(/\((R|TM)\)/gi, '')
+    .replace(/^Intel\s+/i, '')
+    .replace(/^AMD\s+/i, '')
+    .replace(/\s+Processor\b.*$/i, '')
+    .replace(/\s+with\s+Radeon.*$/i, '')
+    .replace(/\s+\d+-Core.*$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+/** "4P + 8E + 4LP" for a hybrid processor, empty otherwise. */
+function coreLayoutLabel(): string {
+  const cores = hardware?.cores
+  if (!cores || cores.sharing + cores.island === 0) return ''
+  const intel = /intel/i.test(hardware?.cpu ?? '')
+  const parts = [`${cores.fastest}${intel ? 'P' : ' fast'}`]
+  if (cores.sharing) parts.push(`${cores.sharing}${intel ? 'E' : ' compact'}`)
+  if (cores.island) parts.push(`${cores.island}${intel ? 'LP' : ' low-power'}`)
+  return parts.join(' + ')
 }
 
 function frameGenerationOptions(): SegmentedOption[] {
@@ -1239,7 +1270,19 @@ function updateQuickGraphics(): void {
 function renderFactsBarInner(): string {
   const gpuShort = compactGpuName(hardware?.gpu)
   const vram = hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : ''
-  const gpuLine = vram ? `${gpuShort} · ${vram}` : gpuShort
+  const gpuLine = vram ? `${gpuShort} · ${vram}${isIntegratedGpu() ? ' shared' : ''}` : gpuShort
+  const cpuShort = compactCpuName(hardware?.cpu)
+  const layout = coreLayoutLabel()
+  const cpuTitle = hardware?.cores && layout
+    ? `${hardware.cpu ?? ''}: the game runs on ${hardware.cores.gameThreads} threads (CPU Core Placement: Auto)`
+    : (hardware?.cpu ?? '')
+  const cpuFact = cpuShort
+    ? `
+    <span class="fact-item" title="${esc(cpuTitle)}">
+      <span class="dot ${hardware?.onBattery ? 'warn' : 'ok'}"></span>
+      <span>${esc(layout ? `${cpuShort} · ${layout}` : cpuShort)}${hardware?.onBattery ? ' · on battery' : ''}</span>
+    </span>`
+    : ''
   const gameName = config.paths.gameDir ? baseName(config.paths.gameDir) : t('Not set')
   const verifiedCount = packages.filter(p => p.status === 'Verified').length
   const totalCount = packages.length || 9
@@ -1254,7 +1297,7 @@ function renderFactsBarInner(): string {
     <span class="fact-item" title="${esc(hardware?.gpu ?? '')}">
       <span class="dot ok"></span>
       <span>${esc(gpuLine)}</span>
-    </span>
+    </span>${cpuFact}
     <button type="button" class="fact-item clickable" data-jump-settings="game" title="${esc(config.paths.gameDir)}">
       ${icons.folder}
       <span>${esc(gameName)}</span>
@@ -1563,6 +1606,30 @@ function renderUpscalingCallout(): string {
   const nvidia = isNvidiaGpu()
   const stack = dlssFgStackState()
 
+  if (!nvidia && isIntelGpu()) {
+    const integrated = isIntegratedGpu()
+    return `
+      <div class="callout" role="note">
+        <div class="callout-body">
+          <span class="callout-icon">${icons.spark}</span>
+          <p class="callout-text">
+            <strong>Intel Arc${integrated ? ' (integrated)' : ''}:</strong> ${
+              integrated
+                ? `The laptop profile keeps the look (${esc(laptopProfile(profileInput()).notes.join(' · '))}). Play plugged in, in Best performance power mode.`
+                : 'Use <strong>XeSS Quality</strong> with <strong>XeSS Frame Generation</strong> — XeSS runs on Arc\'s XMX units, and Arc is the only GPU where XeSS FG goes to 3× and 4×.'
+            }
+          </p>
+        </div>
+        <div class="callout-actions">
+          ${
+            integrated
+              ? '<button type="button" class="btn sm primary" data-action="apply-laptop-profile">Apply Laptop Profile</button>'
+              : '<button type="button" class="btn sm primary" data-action="apply-best-preset">Apply Intel Arc Setup</button>'
+          }
+        </div>
+      </div>`
+  }
+
   if (!nvidia) {
     return `
       <div class="callout" role="note">
@@ -1594,6 +1661,11 @@ function renderUpscalingCallout(): string {
             : ''
         }
         <button type="button" class="btn sm ${needsInstall ? '' : 'primary'}" data-action="apply-best-preset">${tx('Apply RTX preset')}</button>
+        ${
+          hardware?.onBattery != null
+            ? '<button type="button" class="btn sm" data-action="apply-laptop-profile" title="Best RTX setup, output matched to a 16:10 screen, matched texture sharpness">Apply Laptop Profile</button>'
+            : ''
+        }
       </div>
     </div>`
 }
@@ -3216,9 +3288,53 @@ function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: ke
   setLaunchOptionValue(key, value)
 }
 
+/** XeSS Quality + XeSS FG 2× for Intel Arc (an integrated Arc gets the fuller laptop profile). */
+function applyIntelArcPreset(): void {
+  const mode: string = 'quality'
+  const writes: Record<string, string> = {
+    upscaler: 'xess',
+    upscaler_mode: mode,
+    frame_generator: 'xess',
+    frame_generation: '2x',
+    reflex: 'off',
+  }
+  for (const [key, value] of Object.entries(writes)) {
+    pendingSettingWrites[key] = value
+    values[key] = value
+  }
+  void flushSettingWrites(`XeSS ${mode === 'balanced' ? 'Balanced' : 'Quality'} + XeSS FG 2×`)
+}
+
+/** What the laptop profile reads of this PC. */
+function profileInput(): Parameters<typeof laptopProfile>[0] {
+  return {
+    integratedGpu: isIntegratedGpu(),
+    intel: isIntelGpu(),
+    nvidia: Boolean(hardware?.gpu) && isNvidiaGpu(),
+    ramBytes: hardware?.ramBytes ?? null,
+    display: hardware?.display ?? null,
+  }
+}
+
+/** Applies `laptopProfile` (laptopProfile.ts): title settings and launch options together. */
+async function applyLaptopProfile(): Promise<void> {
+  const profile = laptopProfile(profileInput())
+  if (profile.kind !== 'intel-arc-integrated') applyBestPreset()
+  for (const [key, value] of Object.entries(profile.title)) {
+    pendingSettingWrites[key] = value
+    values[key] = value
+  }
+  Object.assign(config.launch, profile.launch)
+  await saveConfig('Laptop profile').catch(() => undefined)
+  await flushSettingWrites(`Laptop profile: ${profile.notes.join(' · ')}`)
+  refreshSettingsViewPreservingFocus()
+}
+
 function applyBestPreset(): void {
   const nvidia = isNvidiaGpu()
-  if (nvidia) {
+  if (!nvidia && isIntelGpu()) {
+    applyIntelArcPreset()
+  } else if (nvidia) {
     config.launch.useMfgUnlocker = true
     void saveConfig(t('MFG-Unlocker: On')).catch(() => undefined)
     pendingSettingWrites.upscaler = 'dlss'
@@ -3329,8 +3445,12 @@ let setupResults: Record<string, string> = {}
 let saveSources: SaveSource[] | null = null
 let savesExtra: string | null = null
 
-/** Mirrors `pcsetup::recommended_preset` (Rust): console and texture detail by VRAM. */
+/** Mirrors `pcsetup::recommended_preset` and `recommended_integrated_preset` (Rust): console and texture detail by VRAM. */
 function recommendedPreset(): { console: string; texture: string } | null {
+  if (isIntegratedGpu()) {
+    const fullTextures = (hardware?.ramBytes ?? 0) / 2 ** 30 >= FULL_TEXTURES_RAM_GB
+    return { console: 'series-s', texture: fullTextures ? 'full' : '1 level down' }
+  }
   const gb = (hardware?.vramBytes ?? 0) / 2 ** 30
   if (gb <= 0) return null
   if (gb < 7) return { console: 'series-s', texture: '2 levels down' }
@@ -3387,6 +3507,7 @@ async function applySetupFix(id: string): Promise<boolean> {
           saveTitleSetting('texture_detail', preset.texture, t('Texture Detail'))
           await flushSettingWrites(t('Recommended settings'))
         }
+        if (isIntegratedGpu() && isIntelGpu()) await applyLaptopProfile()
       }
       setupResults[id] = t('Recommended settings applied.')
     } else if (id === 'gpu') {
@@ -3622,6 +3743,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'apply-best-preset':
       applyBestPreset()
+      break
+    case 'apply-laptop-profile':
+      await applyLaptopProfile()
       break
     case 'install-dlss-fg': {
       const stack = dlssFgStackState()

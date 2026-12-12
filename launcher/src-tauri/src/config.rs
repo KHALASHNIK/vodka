@@ -52,6 +52,11 @@ pub struct LaunchOptions {
     pub dlss_int8: String,
     pub rt: String,
     pub mip_bias: Option<f32>,
+    /// `LARP_MIP_BIAS` while an upscaler is on, where `mip_bias` sets no
+    /// number: `off` (the title's own bias), `auto-soft` (log2 of the
+    /// render/display ratio: Intel's XeSS and AMD's FSR guidance, -0.585 at
+    /// Quality) or `auto` (one level sharper still: NVIDIA's DLSS guidance).
+    pub mip_bias_mode: String,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub perf_overlay: bool,
@@ -62,6 +67,10 @@ pub struct LaunchOptions {
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
+    /// Which cores the game's threads run on (`LARP_CORES`): `auto` (the
+    /// layer's choice: the P-cores, with the E-cores beside them on chips
+    /// with few P-cores), `fastest` (P-cores only) or `free` (Windows decides).
+    pub cpu_placement: String,
     pub weather_fix: bool,
     pub ds_triggers: bool,
     pub ds_trigger_strength: String,
@@ -87,6 +96,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
+            mip_bias_mode: "off".into(),
             subrender_workers: 8,
             lazy_pipelines: false,
             perf_overlay: false,
@@ -97,6 +107,7 @@ impl Default for LaunchOptions {
             allow_tearing: true,
             vsync: false,
             async_compute: true,
+            cpu_placement: "auto".into(),
             weather_fix: false,
             ds_triggers: true,
             ds_trigger_strength: "strong".into(),
@@ -332,6 +343,10 @@ impl Config {
         ensure!(
             options.mip_bias.is_none_or(f32::is_finite),
             "Mip bias must be a finite number"
+        );
+        ensure!(
+            matches!(options.mip_bias_mode.as_str(), "off" | "auto-soft" | "auto"),
+            "Choose a texture sharpness mode"
         );
         ensure!(
             (5..=8).contains(&options.subrender_workers),

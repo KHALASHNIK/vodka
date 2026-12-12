@@ -78,6 +78,16 @@ FSR is also available for both upscaler and frame generator (`frame_generator = 
 
 The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
 
+### Intel Core Ultra laptops (Panther Lake, Arrow Lake H)
+
+> Modified version: this section and the changes it describes were added on 2026-12-11 and are not part of skuza's VODKA 0.5.5 release.
+
+Chips such as the **Core Ultra X9 388H** have 4 P-cores, 8 E-cores sharing the P-cores' L3, and 4 LP E-cores on a low-power island. VODKA runs the game on the **P- and E-cores together** and keeps it off the LP E-cores (**Settings → Advanced → CPU Core Placement**, `LARP_CORES=fast|fastest|free`, threshold `LARP_CORES_MIN`, default 8). The Play facts bar and **PC Setup → Processor cores** show the layout.
+
+On the **Intel Arc B390** integrated GPU, press **Apply Laptop Profile** (Settings → Upscaling & Frame Gen, or PC Setup). It reads your memory and screen, keeps the look (Series S detail, hardware RT, 100 % draw distance and crowds, full textures with 32 GB of memory) and runs steadily: output matched to a 16:10 screen, XeSS Quality with matched texture sharpness (**Texture Sharpness with Upscaler**), XeSS frame generation 2× on a 30 fps base for a locked 60. Play **plugged in** in **Best performance** power mode (PC Setup checks both). Arc is not part of upstream VODKA's testing.
+
+For a build tuned to your chip: `.\scripts\build-release.ps1 -TargetCpu pantherlake -AllowDirty` (that `vodka.exe` may not start on other processors). Unpatched 0.5.5 binaries can get the same core placement from `scripts\core-ultra\Start-VODKA-CoreUltra.ps1`.
+
 ### Mods
 
 `.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.

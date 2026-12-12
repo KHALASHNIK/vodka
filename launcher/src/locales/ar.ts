@@ -895,5 +895,9 @@ export default {
   "{0}/{1} Verified": "تم التحقق من {0}/{1}",
   "{0}/{1} runtimes verified": "مكونات التشغيل التي تم التحقق منها: {0}/{1}",
   "−1 Level": "خفض مستوى واحد",
-  "−2 Levels": "خفض مستويين"
+  "−2 Levels": "خفض مستويين",
+  "Texture Sharpness with Upscaler": "حدة الخامات مع تقنية رفع الدقة",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "تحافظ على حدة الخامات عندما تعرض تقنية رفع الدقة الصورة بدقة أقل من دقة الإخراج. قد يسبب الإعداد الأقوى وميضًا.",
+  "CPU Core Placement": "توزيع أنوية المعالج",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "أنوية المعالج التي تشغّل اللعبة. يضيف الوضع التلقائي أنوية E في المعالجات قليلة أنوية P ويتجنب الأنوية منخفضة الطاقة."
 } satisfies Record<string, string>
