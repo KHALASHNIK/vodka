@@ -4022,6 +4022,9 @@ impl State {
             // the console's structures, which nothing builds.
             if plan.memory && !plan.structures {
                 crate::rt::walks_unbuilt(&stage.shader.hash);
+                if crate::rt::skip_unbuilt_walks() {
+                    return false;
+                }
             }
             STORES.set(t.stores);
             #[cfg(feature = "diagnostics")]

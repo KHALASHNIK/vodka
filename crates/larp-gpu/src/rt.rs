@@ -2148,6 +2148,27 @@ pub(crate) fn walks_bound(hash: &str) {
     }
 }
 
+/// `LARP_RT_UNBUILT=skip`: a program whose walks read title memory where nothing builds a
+/// structure ([`walks_unbuilt`]) is not dispatched. Such a walk follows whatever is in that
+/// memory; on an Intel Arc B390 (Core Ultra X9 388H) the GPU hung for good half a second after
+/// six of them first ran, at the world's first frames. Off (`run`, the default) as upstream.
+pub(crate) fn skip_unbuilt_walks() -> bool {
+    static SKIP: OnceLock<bool> = OnceLock::new();
+    *SKIP.get_or_init(|| {
+        let skip = matches!(
+            std::env::var("LARP_RT_UNBUILT").ok().as_deref().map(str::trim),
+            Some("skip" | "1" | "on")
+        );
+        if skip {
+            tracing::info!(
+                "host ray tracing: programs that would walk the console's structures, which nothing builds, are not \
+                 dispatched (LARP_RT_UNBUILT=skip)"
+            );
+        }
+        skip
+    })
+}
+
 /// A program that reads title memory by address and traces no host structure is bound for a
 /// dispatch: one of the title's programs with a node test that is neither in the site table
 /// nor replaced, whose walks read title memory where nothing

@@ -1171,6 +1171,10 @@ static void start_launcher(const Kinds *k) {
             SetEnvironmentVariableW(L"LARP_PRELOAD_NO_DEPTH", L"drawn");
         if (!GetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", value, 16))
             SetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", L"4");
+        /* The Core Ultra build's switch (an upstream build ignores it): the title's programs that walk console
+           ray-tracing structures nothing builds are not dispatched; the Arc B390 hung for good right after them. */
+        if (!GetEnvironmentVariableW(L"LARP_RT_UNBUILT", value, 16))
+            SetEnvironmentVariableW(L"LARP_RT_UNBUILT", L"skip");
     }
     if (ini_u64(L"State", L"Diagnose")) SetEnvironmentVariableW(L"LARP_D3D12_DRED", L"hw");
     wset(command, TEXT_CHARS, L"\"");

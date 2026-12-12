@@ -135,6 +135,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_CORES_MIN",
     "LARP_THIN_THREADS",
     "LARP_SPIN_MARGIN_US",
+    // Which dispatches run, not how any pipeline is described.
+    "LARP_RT_UNBUILT",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
