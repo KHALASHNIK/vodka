@@ -22,7 +22,9 @@ EXPORTS
     GetSystemPowerStatus
     GetSystemTimeAsFileTime
     GlobalMemoryStatusEx
+    K32GetProcessMemoryInfo
     MultiByteToWideChar
+    OpenProcess
     Process32FirstW
     Process32NextW
     ReadFile

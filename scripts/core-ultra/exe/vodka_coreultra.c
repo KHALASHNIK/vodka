@@ -167,6 +167,14 @@ IMPORT BOOL WINAPI GetDiskFreeSpaceExW(const wchar_t *, u64 *, u64 *, u64 *);
 IMPORT void WINAPI GetSystemTimeAsFileTime(FILETIME_ *);
 IMPORT DWORD WINAPI GetLastError(void);
 IMPORT int WINAPI MultiByteToWideChar(unsigned, DWORD, const char *, int, wchar_t *, int);
+typedef struct {
+    DWORD cb, PageFaultCount;
+    u64 PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage, QuotaPeakNonPagedPoolUsage,
+        QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage, PrivateUsage;
+} PROCESS_MEMORY_COUNTERS_EX;
+_Static_assert(sizeof(PROCESS_MEMORY_COUNTERS_EX) == 80, "PROCESS_MEMORY_COUNTERS_EX");
+IMPORT HANDLE WINAPI OpenProcess(DWORD, BOOL, DWORD);
+IMPORT BOOL WINAPI K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS_EX *, DWORD);
 
 #define INVALID_HANDLE ((HANDLE)(long long)-1)
 #define INVALID_ATTRIBUTES 0xFFFFFFFFu
@@ -181,6 +189,7 @@ IMPORT int WINAPI MultiByteToWideChar(unsigned, DWORD, const char *, int, wchar_
 #define MB_ICONINFORMATION 0x40u
 #define IDYES 6
 #define IDCANCEL 2
+#define IDNO 7
 
 /* Without a C runtime the compiler may still call these for struct copies and zeroing. */
 void *memset(void *d, int c, size_t n) {
@@ -698,12 +707,12 @@ static int offer_pagefile(int after_crash) {
     wcat_uint(text, TEXT_CHARS, (unsigned)((m.ullTotalPhys + GIB / 2) / GIB));
     wcat(text, TEXT_CHARS, L" GB of RAM plus its page file on the disk. On this laptop the game, the Arc GPU's memory and "
                            L"the Intel driver's compiled shaders all come out of that, and the game's first loads can use it up. ");
-    if (avail < 40 * GIB) {
+    if (avail < 24 * GIB) {
         wcat(text, TEXT_CHARS, L"\n\nThe page file can't grow: ");
         wcat(text, TEXT_CHARS, drive);
         wcat(text, TEXT_CHARS, L" has ");
         wcat_uint(text, TEXT_CHARS, (unsigned)(avail / GIB));
-        wcat(text, TEXT_CHARS, L" GB free. Free up 40 GB or more there (Settings > System > Storage), then start this again.");
+        wcat(text, TEXT_CHARS, L" GB free. Free up 24 GB or more there (Settings > System > Storage), then start this again.");
         MessageBoxW(0, text, TITLE, MB_OK | MB_ICONWARNING);
         return 0;
     }
@@ -873,6 +882,158 @@ static u64 unseen_crash(int *kind) {
     if (seen > since) since = seen;
     if (!logged || logged <= since || !(*kind = last_crash_kind())) return 0;
     return logged;
+}
+
+/* --- what is using the PC's memory before the game starts ---------------------------------- */
+
+typedef struct {
+    wchar_t name[64];
+    u64 bytes; /* the larger of its private memory and its working set */
+} Hog;
+
+#define HOGS 8
+static Hog hogs[HOGS];
+static wchar_t report[TEXT_CHARS];
+
+/* The programs using the most memory, summed by program name (a browser's many processes count once). */
+static void find_hogs(void) {
+    static Hog all[256];
+    int used = 0, i, j;
+    PROCESSENTRY32W entry;
+    HANDLE snap = CreateToolhelp32Snapshot(2 /* TH32CS_SNAPPROCESS */, 0);
+    memset(hogs, 0, sizeof hogs);
+    if (snap == INVALID_HANDLE) return;
+    entry.dwSize = sizeof entry;
+    if (Process32FirstW(snap, &entry)) do {
+        PROCESS_MEMORY_COUNTERS_EX m;
+        u64 bytes = 0;
+        HANDLE p = OpenProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, 0, entry.th32ProcessID);
+        if (!p) continue;
+        memset(&m, 0, sizeof m);
+        m.cb = sizeof m;
+        if (K32GetProcessMemoryInfo(p, &m, sizeof m)) bytes = m.PrivateUsage > m.WorkingSetSize ? m.PrivateUsage : m.WorkingSetSize;
+        CloseHandle(p);
+        if (bytes < 64ull << 20) continue;
+        for (i = 0; i < used && !wsame_nocase(all[i].name, entry.szExeFile); i++) {}
+        if (i == used) {
+            if (used == 256) continue;
+            wset(all[used].name, 64, entry.szExeFile);
+            all[used++].bytes = 0;
+        }
+        all[i].bytes += bytes;
+    } while (Process32NextW(snap, &entry));
+    CloseHandle(snap);
+    for (j = 0; j < HOGS; j++) {
+        int best = -1;
+        for (i = 0; i < used; i++)
+            if (all[i].bytes && (best < 0 || all[i].bytes > all[best].bytes)) best = i;
+        if (best < 0) break;
+        hogs[j] = all[best];
+        all[best].bytes = 0;
+    }
+}
+
+static void wcat_gb(wchar_t *d, size_t cap, u64 bytes) {
+    u64 tenths = (bytes * 10 + GIB / 2) / GIB;
+    wcat_uint(d, cap, (unsigned)(tenths / 10));
+    wcat(d, cap, L".");
+    wcat_uint(d, cap, (unsigned)(tenths % 10));
+    wcat(d, cap, L" GB");
+}
+
+/* Writes report to %APPDATA%\app.skuza.vodka\logs\coreultra.log (UTF-16), beside VODKA's own logs. */
+static void save_report(void) {
+    static wchar_t path[PATH_CHARS];
+    static const unsigned char bom[2] = {0xFF, 0xFE};
+    DWORD wrote = 0;
+    HANDLE f;
+    from_env(path, L"APPDATA", L"app.skuza.vodka\\logs");
+    if (!path[0] || !exists(path)) return;
+    wcat(path, PATH_CHARS, L"coreultra.log");
+    f = CreateFileW(path, 0x40000000u /* GENERIC_WRITE */, 1, 0, 2 /* CREATE_ALWAYS */, 0x80, 0);
+    if (f == INVALID_HANDLE) return;
+    WriteFile(f, bom, 2, &wrote, 0);
+    WriteFile(f, report, (DWORD)(wlen(report) * sizeof(wchar_t)), &wrote, 0);
+    CloseHandle(f);
+}
+
+/* Memory, page file, disk and GPU timeout, and the programs holding memory, into report (and the log). Before
+   a start, when other programs hold over 9 GB of the RAM, names them and offers to look again once some are
+   closed. Returns 0 to quit. */
+static int check_memory(const Kinds *k, int ask) {
+    MEMORYSTATUSEX m;
+    wchar_t drive[8], paging[256];
+    DWORD size = sizeof paging;
+    u64 avail = 0, total = 0, total_free = 0, in_use;
+    int i;
+    for (;;) {
+        memset(&m, 0, sizeof m);
+        m.dwLength = sizeof m;
+        if (!GlobalMemoryStatusEx(&m)) return 1;
+        in_use = m.ullTotalPhys - m.ullAvailPhys;
+        find_hogs();
+        if (!GetEnvironmentVariableW(L"SystemDrive", drive, 4)) wset(drive, 8, L"C:");
+        wcat(drive, 8, L"\\");
+        GetDiskFreeSpaceExW(drive, &avail, &total, &total_free);
+        paging[0] = 0;
+        if (RegGetValueW(HKLM, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Memory Management", L"PagingFiles",
+                         0x20 /* RRF_RT_REG_MULTI_SZ */, 0, paging, &size) != 0)
+            wset(paging, 256, L"(unread)");
+        wset(report, TEXT_CHARS, L"VODKA-CoreUltra.exe 2.3 memory check\r\nRAM ");
+        wcat_gb(report, TEXT_CHARS, m.ullTotalPhys);
+        wcat(report, TEXT_CHARS, L", in use ");
+        wcat_gb(report, TEXT_CHARS, in_use);
+        wcat(report, TEXT_CHARS, L" (");
+        wcat_uint(report, TEXT_CHARS, (unsigned)m.dwMemoryLoad);
+        wcat(report, TEXT_CHARS, L" %)\r\nWindows can promise ");
+        wcat_gb(report, TEXT_CHARS, m.ullTotalPageFile);
+        wcat(report, TEXT_CHARS, L", still free ");
+        wcat_gb(report, TEXT_CHARS, m.ullAvailPageFile);
+        wcat(report, TEXT_CHARS, L"\r\nPage file setting: ");
+        wcat(report, TEXT_CHARS, paging);
+        wcat(report, TEXT_CHARS, L"\r\nFree on ");
+        wcat(report, TEXT_CHARS, drive);
+        wcat(report, TEXT_CHARS, L" ");
+        wcat_gb(report, TEXT_CHARS, avail);
+        wcat(report, TEXT_CHARS, L"\r\nGPU timeout (TdrDelay) ");
+        wcat_uint(report, TEXT_CHARS, (unsigned)tdr_delay());
+        wcat(report, TEXT_CHARS, L" s\r\nCore Ultra build: ");
+        wcat(report, TEXT_CHARS, patched ? L"yes" : L"no");
+        wcat(report, TEXT_CHARS, L"; hybrid laptop chip: ");
+        wcat(report, TEXT_CHARS, k->island_cores ? L"yes" : L"no");
+        wcat(report, TEXT_CHARS, L"\r\nPrograms using the most memory:\r\n");
+        for (i = 0; i < HOGS && hogs[i].bytes; i++) {
+            wcat(report, TEXT_CHARS, L"  ");
+            wcat(report, TEXT_CHARS, hogs[i].name);
+            wcat(report, TEXT_CHARS, L"  ");
+            wcat_gb(report, TEXT_CHARS, hogs[i].bytes);
+            wcat(report, TEXT_CHARS, L"\r\n");
+        }
+        save_report();
+        if (!ask || in_use < 9 * GIB) return 1;
+        wset(text, TEXT_CHARS, L"Other programs are using ");
+        wcat_gb(text, TEXT_CHARS, in_use);
+        wcat(text, TEXT_CHARS, L" of this laptop's ");
+        wcat_gb(text, TEXT_CHARS, m.ullTotalPhys);
+        wcat(text, TEXT_CHARS, L" of memory before the game starts. The game needs about 20 GB, and the Arc GPU has no "
+                               L"memory of its own: it uses the same RAM. The last runs crashed with memory full.\n\n"
+                               L"Using the most memory now:\n");
+        for (i = 0; i < 6 && hogs[i].bytes; i++) {
+            wcat(text, TEXT_CHARS, L"    ");
+            wcat(text, TEXT_CHARS, hogs[i].name);
+            wcat(text, TEXT_CHARS, L"  ");
+            wcat_gb(text, TEXT_CHARS, hogs[i].bytes);
+            wcat(text, TEXT_CHARS, L"\n");
+        }
+        wcat(text, TEXT_CHARS, L"\nClose what you don't need (browsers, other launchers, the Claude desktop app, "
+                               L"anything in the taskbar's hidden icons), then press Yes to check again.\n\n"
+                               L"Yes: check again.   No: start anyway.   Cancel: quit.");
+        {
+            int answer = MessageBoxW(0, text, TITLE, MB_YESNOCANCEL | MB_ICONWARNING);
+            if (answer == IDCANCEL) return 0;
+            if (answer == IDNO) return 1;
+        }
+    }
 }
 
 /* --- the laptop profile (Start-VODKA-CoreUltra.ps1) ---------------------------------------- */
@@ -1057,7 +1218,7 @@ static int after_crash(u64 logged, int kind, int profile_ready) {
        anywhere, here inside FSR frame generation at 99 % memory load). */
     restart = offer_pagefile(1);
     if (kind == CRASH_FRAME_GENERATION) {
-        if (profile_ready && !restart && !frame_generation_off()) {
+        if (profile_ready && !frame_generation_off()) {
             int answer = MessageBoxW(
                 0,
                 L"The last run crashed inside frame generation (FSR's or XeSS's library).\n\n"
@@ -1193,6 +1354,7 @@ void WINAPI start(void) {
         }
     }
 
+    if (!check_memory(&k, 1)) ExitProcess(0);
     start_launcher(&k);
     ExitProcess(0);
 }

@@ -46,7 +46,9 @@ Always start VODKA through `VODKA-CoreUltra.exe`: VODKA keys its warm-start pipe
 
 The Arc B390 has no memory of its own: the game, the GPU's textures and the Intel driver's compiled shaders all share the laptop's RAM. On a first load VODKA makes every pipeline the game has used before (about 95,000), 8 at a time, and keeps about 12,700 in memory. On 2026-12-12 that filled Windows' 39 GB (32 GB RAM plus a 6 GB page file) and the game crashed with memory at 99 %. On a hybrid laptop chip, `VODKA-CoreUltra.exe` therefore sets two of VODKA's own switches. `LARP_PRELOAD_NO_DEPTH=drawn` keeps only the pipelines the game has drawn. `LARP_PIPELINE_WORKERS=4` makes 4 at a time. A value you set yourself wins.
 
-After any crash, it also offers a 16–32 GB page file when Windows can promise less than RAM + 16 GB. It checks that the system drive has 40 GB free first, and if not, it says so. The page file needs administrator approval and then a restart.
+Before every start, it measures memory and writes a report to `%APPDATA%\app.skuza.vodka\logs\coreultra.log`, beside VODKA's own logs. The report covers RAM in use, how much Windows can promise, the page file setting, free disk space, the GPU timeout and the programs using the most memory. When other programs already hold over 9 GB, it names them and offers to check again once some are closed.
+
+After any crash, it also offers a 16–32 GB page file when Windows can promise less than RAM + 16 GB. It checks that the system drive has 24 GB free first, and if not, it says so. The page file needs administrator approval and then a restart.
 
 The Intel driver keeps its compiled shaders per program location, so leave the `vodka` folder where it is: moving it makes the next load compile everything again.
 
