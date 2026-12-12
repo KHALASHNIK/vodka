@@ -988,7 +988,8 @@ static int after_crash(u64 logged, int kind, int profile_ready) {
     unsigned level = stability_level();
     int restart;
     ini_set_u64(L"State", L"CrashSeen", logged);
-    WritePrivateProfileStringW(L"State", L"Diagnose", L"1", ini_path);
+    /* DRED's breadcrumbs say where a GPU stopped: worth a run only after a GPU reset. */
+    if (kind == CRASH_GPU_RESET) WritePrivateProfileStringW(L"State", L"Diagnose", L"1", ini_path);
     /* Any crash: too little memory Windows can promise is the first thing to fix (it fails allocations
        anywhere, here inside FSR frame generation at 99 % memory load). */
     restart = offer_pagefile(1);
