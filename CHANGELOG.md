@@ -29,6 +29,11 @@
 - **Laptop profile, Arc stability update:** `asyncCompute` and `useMfgUnlocker` off and `hdr = off` on integrated Arc. Async compute runs part of the frame on a second GPU queue with cross-queue fence waits; it is tuned and benchmarked on NVIDIA. The profile marker is now `VODKA-CoreUltra.profile-v2`, so a laptop that took the first profile is offered the update once.
 - **`VODKA-CoreUltra.exe` reads VODKA's `crashes.log`** at each start. After an unseen GPU reset (`0x887A0005` / `0x887A0006` / `0x887A0007` in its newest entry), it offers the next step that has not been taken. First comes Windows' GPU timeout, raised from 2 s to 10 s (`TdrDelay`) and 20 s (`TdrDdiDelay`); this needs administrator approval and then a restart. Then stability level 1 (`LARP_ONE_QUEUE=1`), then level 2 (XeSS Balanced, textures one level down). The next run sets `LARP_D3D12_DRED=hw` so the reset's report names where the GPU stood. New switches: `--gpu-timeout`, `--undo-gpu-timeout`, `--restore`. The script gains `-FixGpuTimeout` and `-Stability 0|1|2`. Both work with VODKA 0.5.5 and 0.6.x: the switches it sets are not among the launcher's managed `LARP_` keys.
 
+### Memory and crash checks (VODKA-CoreUltra.exe 2.2)
+- **Memory on hybrid laptop chips:** `LARP_PRELOAD_NO_DEPTH=drawn` and `LARP_PIPELINE_WORKERS=4`, unless already set. On a Core Ultra X9 388H with 32 GB, a first load made 95,636 pipelines and kept 12,699 in memory. Memory reached 99 % and FSR frame generation then failed (`0xC0000005` reading `0x0`).
+- **Page file:** after any crash, if Windows' commit limit is under RAM + 16 GB, the exe offers a 16–32 GB page file on the system drive. This needs administrator approval and a restart, and only happens when 40 GB is free there. `--pagefile` and `--undo-pagefile` do the same by hand.
+- **Crash kinds:** the crash check now tells GPU resets apart from faults inside FSR's or XeSS's frame generation. After the latter, it offers to turn frame generation off (`--fg-off`, `--fg-on`; script `-FrameGeneration Off`).
+
 ### Frame pacing
 - **`LARP_SPIN_MARGIN_US`** (0 to 4000, default 1500 unchanged): optional smaller spin tail for laptops where the CPU and iGPU share one power budget.
 

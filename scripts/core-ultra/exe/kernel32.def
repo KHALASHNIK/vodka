@@ -9,6 +9,7 @@ EXPORTS
     FindFirstFileW
     FindNextFileW
     GetCommandLineW
+    GetDiskFreeSpaceExW
     GetEnvironmentVariableW
     GetExitCodeProcess
     GetFileAttributesW
@@ -20,6 +21,7 @@ EXPORTS
     GetSystemDirectoryW
     GetSystemPowerStatus
     GetSystemTimeAsFileTime
+    GlobalMemoryStatusEx
     Process32FirstW
     Process32NextW
     ReadFile

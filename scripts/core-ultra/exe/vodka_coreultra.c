@@ -156,6 +156,14 @@ IMPORT BOOL WINAPI ShellExecuteExW(SHELLEXECUTEINFOW *);
 IMPORT BOOL WINAPI ReadFile(HANDLE, void *, DWORD, DWORD *, void *);
 IMPORT BOOL WINAPI SetFilePointerEx(HANDLE, long long, long long *, DWORD);
 IMPORT BOOL WINAPI GetFileSizeEx(HANDLE, long long *);
+typedef struct {
+    DWORD dwLength, dwMemoryLoad;
+    u64 ullTotalPhys, ullAvailPhys, ullTotalPageFile, ullAvailPageFile, ullTotalVirtual, ullAvailVirtual,
+        ullAvailExtendedVirtual;
+} MEMORYSTATUSEX;
+_Static_assert(sizeof(MEMORYSTATUSEX) == 64, "MEMORYSTATUSEX");
+IMPORT BOOL WINAPI GlobalMemoryStatusEx(MEMORYSTATUSEX *);
+IMPORT BOOL WINAPI GetDiskFreeSpaceExW(const wchar_t *, u64 *, u64 *, u64 *);
 IMPORT void WINAPI GetSystemTimeAsFileTime(FILETIME_ *);
 IMPORT DWORD WINAPI GetLastError(void);
 
@@ -573,13 +581,13 @@ static DWORD tdr_delay(void) {
     return value;
 }
 
-/* Runs cmd.exe /c <arguments> as administrator (Windows asks); 1 when it ran and succeeded. */
-static int run_elevated(const wchar_t *arguments) {
+/* Runs <program> <arguments> as administrator (Windows asks); 1 when it ran and succeeded. */
+static int run_elevated_program(const wchar_t *program, const wchar_t *arguments) {
     SHELLEXECUTEINFOW info;
     static wchar_t cmd[PATH_CHARS];
     DWORD code = 1;
-    if (!GetSystemDirectoryW(cmd, PATH_CHARS - 16)) return 0;
-    wcat(cmd, PATH_CHARS, L"\\cmd.exe");
+    if (!GetSystemDirectoryW(cmd, PATH_CHARS - 64)) return 0;
+    wcat(cmd, PATH_CHARS, program);
     memset(&info, 0, sizeof info);
     info.cbSize = sizeof info;
     info.fMask = 0x40 /* SEE_MASK_NOCLOSEPROCESS */ | 0x100 /* SEE_MASK_NOASYNC */;
@@ -592,6 +600,74 @@ static int run_elevated(const wchar_t *arguments) {
     if (!GetExitCodeProcess(info.hProcess, &code)) code = 1;
     CloseHandle(info.hProcess);
     return code == 0;
+}
+
+/* cmd.exe /c <arguments>, as administrator. */
+static int run_elevated(const wchar_t *arguments) {
+    return run_elevated_program(L"\\cmd.exe", arguments);
+}
+
+/* --- Windows' page file: how much memory Windows can promise (RAM + page file) --------------- */
+
+#define GIB (1024ull * 1024 * 1024)
+/* Sets the system drive's page file to 16-32 GB (Win32_PageFileSetting), as administrator. */
+#define PAGEFILE_SET L"\\WindowsPowerShell\\v1.0\\powershell.exe", L"-NoProfile -NonInteractive -EncodedCommand JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQA9ACcAUwB0AG8AcAAnAAoAJABuAGEAbQBlAD0AIgAkAGUAbgB2ADoAUwB5AHMAdABlAG0ARAByAGkAdgBlAFwAcABhAGcAZQBmAGkAbABlAC4AcwB5AHMAIgAKACQAYwBzAD0ARwBlAHQALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIABXAGkAbgAzADIAXwBDAG8AbQBwAHUAdABlAHIAUwB5AHMAdABlAG0ACgBpAGYAKAAkAGMAcwAuAEEAdQB0AG8AbQBhAHQAaQBjAE0AYQBuAGEAZwBlAGQAUABhAGcAZQBmAGkAbABlACkAewBTAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAC0ASQBuAHAAdQB0AE8AYgBqAGUAYwB0ACAAJABjAHMAIAAtAFAAcgBvAHAAZQByAHQAeQAgAEAAewBBAHUAdABvAG0AYQB0AGkAYwBNAGEAbgBhAGcAZQBkAFAAYQBnAGUAZgBpAGwAZQA9ACQAZgBhAGwAcwBlAH0AfQAKACQAcAA9AEcAZQB0AC0AQwBpAG0ASQBuAHMAdABhAG4AYwBlACAAVwBpAG4AMwAyAF8AUABhAGcAZQBGAGkAbABlAFMAZQB0AHQAaQBuAGcAIAB8ACAAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABfAC4ATgBhAG0AZQAgAC0AaQBlAHEAIAAkAG4AYQBtAGUAIAB9AAoAaQBmACgALQBuAG8AdAAgACQAcAApAHsATgBlAHcALQBDAGkAbQBJAG4AcwB0AGEAbgBjAGUAIAAtAEMAbABhAHMAcwBOAGEAbQBlACAAVwBpAG4AMwAyAF8AUABhAGcAZQBGAGkAbABlAFMAZQB0AHQAaQBuAGcAIAAtAFAAcgBvAHAAZQByAHQAeQAgAEAAewBOAGEAbQBlAD0AJABuAGEAbQBlAH0AfABPAHUAdAAtAE4AdQBsAGwAOwAgACQAcAA9AEcAZQB0AC0AQwBpAG0ASQBuAHMAdABhAG4AYwBlACAAVwBpAG4AMwAyAF8AUABhAGcAZQBGAGkAbABlAFMAZQB0AHQAaQBuAGcAIAB8ACAAVwBoAGUAcgBlAC0ATwBiAGoAZQBjAHQAIAB7ACAAJABfAC4ATgBhAG0AZQAgAC0AaQBlAHEAIAAkAG4AYQBtAGUAIAB9AH0ACgBTAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAC0ASQBuAHAAdQB0AE8AYgBqAGUAYwB0ACAAJABwACAALQBQAHIAbwBwAGUAcgB0AHkAIABAAHsASQBuAGkAdABpAGEAbABTAGkAegBlAD0AWwB1AGkAbgB0ADMAMgBdADEANgAzADgANAA7AE0AYQB4AGkAbQB1AG0AUwBpAHoAZQA9AFsAdQBpAG4AdAAzADIAXQAzADIANwA2ADgAfQAKAGUAeABpAHQAIAAwAA=="
+/* Windows manages the page file again. */
+#define PAGEFILE_UNDO L"\\WindowsPowerShell\\v1.0\\powershell.exe", L"-NoProfile -NonInteractive -EncodedCommand JABFAHIAcgBvAHIAQQBjAHQAaQBvAG4AUAByAGUAZgBlAHIAZQBuAGMAZQA9ACcAUwB0AG8AcAAnAAoAJABjAHMAPQBHAGUAdAAtAEMAaQBtAEkAbgBzAHQAYQBuAGMAZQAgAFcAaQBuADMAMgBfAEMAbwBtAHAAdQB0AGUAcgBTAHkAcwB0AGUAbQAKAFMAZQB0AC0AQwBpAG0ASQBuAHMAdABhAG4AYwBlACAALQBJAG4AcAB1AHQATwBiAGoAZQBjAHQAIAAkAGMAcwAgAC0AUAByAG8AcABlAHIAdAB5ACAAQAB7AEEAdQB0AG8AbQBhAHQAaQBjAE0AYQBuAGEAZwBlAGQAUABhAGcAZQBmAGkAbABlAD0AJAB0AHIAdQBlAH0ACgBlAHgAaQB0ACAAMAA="
+
+/* Offers a 16-32 GB page file when RAM + page file leaves under 16 GB beyond RAM (the game, the GPU's share
+   and Windows all draw on it on a laptop whose GPU has no memory of its own). 1: set, Windows must restart. */
+static int offer_pagefile(int after_crash) {
+    MEMORYSTATUSEX m;
+    wchar_t drive[8];
+    u64 avail = 0, total = 0, total_free = 0;
+    int answer;
+    memset(&m, 0, sizeof m);
+    m.dwLength = sizeof m;
+    if (!GlobalMemoryStatusEx(&m) || m.ullTotalPageFile >= m.ullTotalPhys + 16 * GIB) return 0;
+    if (!GetEnvironmentVariableW(L"SystemDrive", drive, 4)) wset(drive, 8, L"C:");
+    wcat(drive, 8, L"\\");
+    GetDiskFreeSpaceExW(drive, &avail, &total, &total_free);
+    wset(text, TEXT_CHARS, after_crash ? L"The last run stopped with the PC's memory full (VODKA's crash log).\n\n" : L"");
+    wcat(text, TEXT_CHARS, L"Windows can promise programs ");
+    wcat_uint(text, TEXT_CHARS, (unsigned)(m.ullTotalPageFile / GIB));
+    wcat(text, TEXT_CHARS, L" GB: ");
+    wcat_uint(text, TEXT_CHARS, (unsigned)((m.ullTotalPhys + GIB / 2) / GIB));
+    wcat(text, TEXT_CHARS, L" GB of RAM plus its page file on the disk. On this laptop the game, the Arc GPU's memory and "
+                           L"the Intel driver's compiled shaders all come out of that, and the game's first loads can use it up. ");
+    if (avail < 40 * GIB) {
+        wcat(text, TEXT_CHARS, L"\n\nThe page file can't grow: ");
+        wcat(text, TEXT_CHARS, drive);
+        wcat(text, TEXT_CHARS, L" has ");
+        wcat_uint(text, TEXT_CHARS, (unsigned)(avail / GIB));
+        wcat(text, TEXT_CHARS, L" GB free. Free up 40 GB or more there (Settings > System > Storage), then start this again.");
+        MessageBoxW(0, text, TITLE, MB_OK | MB_ICONWARNING);
+        return 0;
+    }
+    wcat(text, TEXT_CHARS, L"\n\nSet the page file on ");
+    wcat(text, TEXT_CHARS, drive);
+    wcat(text, TEXT_CHARS, L" to 16 GB, growing to 32 GB? (");
+    wcat_uint(text, TEXT_CHARS, (unsigned)(avail / GIB));
+    wcat(text, TEXT_CHARS, L" GB free there.) Windows asks for administrator approval; it applies after Windows restarts. "
+                           L"Undo: VODKA-CoreUltra.exe --undo-pagefile.\n\n"
+                           L"Yes: set it.   No: not now.   Cancel: quit.");
+    answer = MessageBoxW(0, text, TITLE, MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (answer == IDCANCEL) ExitProcess(0);
+    if (answer != IDYES) return 0;
+    if (!run_elevated_program(PAGEFILE_SET)) {
+        MessageBoxW(0, L"The page file was not changed (administrator approval declined, or Windows refused).", TITLE,
+                    MB_OK | MB_ICONWARNING);
+        return 0;
+    }
+    return 1;
+}
+
+static void undo_pagefile(void) {
+    if (MessageBoxW(0, L"Let Windows manage the page file again? Administrator approval, then a restart.", TITLE,
+                    MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return;
+    MessageBoxW(0, run_elevated_program(PAGEFILE_UNDO) ? L"Done. Restart Windows for it to apply." : L"Nothing was changed.",
+                TITLE, MB_OK | MB_ICONINFORMATION);
 }
 
 /* Offers the longer GPU timeout; returns 1 when it was raised (Windows must restart before it applies). */
@@ -694,7 +770,13 @@ static int has_bytes(const char *hay, size_t n, const char *needle) {
 }
 
 /* Whether the newest entry of crash_log is a GPU reset (0x887A0005 removed, 6 hung, 7 reset). */
-static int last_crash_is_gpu_reset(void) {
+#define CRASH_GPU_RESET 1
+#define CRASH_FRAME_GENERATION 2
+#define CRASH_OTHER 3
+
+/* What the newest entry of crash_log is: a GPU reset (0x887A0005 removed, 6 hung, 7 reset), a fault inside
+   FSR's or XeSS's frame generation, or another crash; 0 when it can't be read. */
+static int last_crash_kind(void) {
     static char tail[8192];
     DWORD got = 0;
     long long size = 0;
@@ -708,19 +790,25 @@ static int last_crash_is_gpu_reset(void) {
     /* Entries start "unix time <seconds>, process <id>": look only at the last one. */
     for (i = 0; i + 10 <= got; i++)
         if (has_bytes(tail + i, 10, "UNIX TIME ")) start = i;
-    return has_bytes(tail + start, got - start, "887A0005") || has_bytes(tail + start, got - start, "887A0006") ||
-           has_bytes(tail + start, got - start, "887A0007");
+    if (!got) return 0;
+    if (has_bytes(tail + start, got - start, "887A0005") || has_bytes(tail + start, got - start, "887A0006") ||
+        has_bytes(tail + start, got - start, "887A0007"))
+        return CRASH_GPU_RESET;
+    if (has_bytes(tail + start, got - start, "FRAMEGENERATION_DX12.DLL") ||
+        has_bytes(tail + start, got - start, "LIBXESS_FG.DLL") || has_bytes(tail + start, got - start, "LIBXELL.DLL"))
+        return CRASH_FRAME_GENERATION;
+    return CRASH_OTHER;
 }
 
-/* A GPU reset logged after the last start through this program (or, the first time, in the last week)
-   that no dialog has dealt with yet. */
-static u64 unseen_gpu_reset(void) {
+/* A crash logged after the last start through this program (or, the first time, in the last week) that no
+   dialog has dealt with yet; its kind in *kind. */
+static u64 unseen_crash(int *kind) {
     u64 logged = newest_crash_log();
     u64 since = ini_u64(L"State", L"LastStart");
     u64 seen = ini_u64(L"State", L"CrashSeen");
     if (!since) since = now_filetime() - 7 * FILETIME_DAY;
     if (seen > since) since = seen;
-    if (!logged || logged <= since || !last_crash_is_gpu_reset()) return 0;
+    if (!logged || logged <= since || !(*kind = last_crash_kind())) return 0;
     return logged;
 }
 
@@ -729,6 +817,13 @@ static u64 unseen_gpu_reset(void) {
 static unsigned stability_level(void) {
     u64 level = ini_u64(L"Tuning", L"Stability");
     return level > 2 ? 2u : (unsigned)level;
+}
+
+/* Frame generation turned off for this laptop ([Tuning] FrameGeneration=off; --fg-off, --fg-on). */
+static int frame_generation_off(void) {
+    wchar_t value[8];
+    GetPrivateProfileStringW(L"Tuning", L"FrameGeneration", L"on", value, 8, ini_path);
+    return value[0] == L'o' && value[1] == L'f';
 }
 
 /* "xess" or "fsr" (the default): the laptop profile's upscaler and frame generation. */
@@ -753,6 +848,7 @@ static int apply_profile(unsigned level) {
     wcat(command, TEXT_CHARS, L"\" -ApplyLaptopProfile -BestPerformance -NoStart -Stability ");
     wcat_uint(command, TEXT_CHARS, level);
     wcat(command, TEXT_CHARS, profile_xess() ? L" -Upscaler Xess" : L" -Upscaler Fsr");
+    wcat(command, TEXT_CHARS, frame_generation_off() ? L" -FrameGeneration Off" : L" -FrameGeneration On");
     wcat(command, TEXT_CHARS, L" -LogPath \"");
     wcat(command, TEXT_CHARS, log_path);
     wcat(command, TEXT_CHARS, L"\"");
@@ -839,6 +935,17 @@ static void start_launcher(const Kinds *k) {
     }
     /* Neither is one of the launcher's own LARP_ keys, so both reach vodka.exe. */
     if (stability_level() >= 1) SetEnvironmentVariableW(L"LARP_ONE_QUEUE", L"1");
+    if (k->island_cores) {
+        /* A hybrid laptop chip: its GPU shares the PC's memory. VODKA keeps every pipeline of earlier runs it
+           has a use for in memory from the start (12,700 here) and makes them 8 at a time; with the Intel
+           driver's shader compiler beside them that filled 32 GB. Keep the ones the game has drawn, make 4
+           at a time. Neither is one of the launcher's own LARP_ keys, and a value already set wins. */
+        wchar_t value[16];
+        if (!GetEnvironmentVariableW(L"LARP_PRELOAD_NO_DEPTH", value, 16))
+            SetEnvironmentVariableW(L"LARP_PRELOAD_NO_DEPTH", L"drawn");
+        if (!GetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", value, 16))
+            SetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", L"4");
+    }
     if (ini_u64(L"State", L"Diagnose")) SetEnvironmentVariableW(L"LARP_D3D12_DRED", L"hw");
     wset(command, TEXT_CHARS, L"\"");
     wcat(command, TEXT_CHARS, launcher_path);
@@ -876,13 +983,39 @@ static const wchar_t *const LEVEL_TEXT[3] = {
 };
 
 /* After a GPU reset: the next step that is not taken yet. Returns 1 when Windows must restart first. */
-static int after_gpu_reset(u64 logged, int profile_ready) {
+/* After a crash: the next step that is not taken yet. Returns 1 when Windows must restart first. */
+static int after_crash(u64 logged, int kind, int profile_ready) {
     unsigned level = stability_level();
-    int restart = 0;
+    int restart;
     ini_set_u64(L"State", L"CrashSeen", logged);
     WritePrivateProfileStringW(L"State", L"Diagnose", L"1", ini_path);
+    /* Any crash: too little memory Windows can promise is the first thing to fix (it fails allocations
+       anywhere, here inside FSR frame generation at 99 % memory load). */
+    restart = offer_pagefile(1);
+    if (kind == CRASH_FRAME_GENERATION) {
+        if (profile_ready && !restart && !frame_generation_off()) {
+            int answer = MessageBoxW(
+                0,
+                L"The last run crashed inside frame generation (FSR's or XeSS's library).\n\n"
+                L"It can be a symptom of the PC's memory running out, which this program now guards against (fewer "
+                L"pipelines kept in memory, 4 compiles at a time); or the frame generator itself on this GPU.\n\n"
+                L"Turn frame generation off? The game then runs at a steady 30 fps; everything else stays as it is. "
+                L"VODKA-CoreUltra.exe --fg-on turns it back on.\n\n"
+                L"Yes: turn it off.   No: keep it and try again.   Cancel: quit.",
+                TITLE, MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (answer == IDCANCEL) ExitProcess(0);
+            if (answer == IDYES) {
+                WritePrivateProfileStringW(L"Tuning", L"FrameGeneration", L"off", ini_path);
+                set_level(level);
+            }
+        }
+        return restart;
+    }
+    if (kind != CRASH_GPU_RESET) return restart;
     if (tdr_delay() < TDR_WANTED) {
-        restart = offer_gpu_timeout(1);
+        restart |= offer_gpu_timeout(1);
+    } else if (restart) {
+        /* The page file first; a GPU reset after the restart steps down then. */
     } else if (!profile_ready) {
         /* The updated profile is offered first (offer_profile). */
     } else if (level < 2) {
@@ -937,6 +1070,10 @@ void WINAPI start(void) {
         undo_gpu_timeout();
         ExitProcess(0);
     }
+    if (has_arg(line, L"--undo-pagefile")) {
+        undo_pagefile();
+        ExitProcess(0);
+    }
     if (has_arg(line, L"--info")) {
         find_vodka(0);
         patched = patched_build();
@@ -959,13 +1096,18 @@ void WINAPI start(void) {
     {
         int can_profile = exists(script_path) && exists(powershell_path);
         int restart = 0, offered = 0;
-        u64 logged = unseen_gpu_reset();
+        int kind = 0;
+        u64 logged = unseen_crash(&kind);
         if (can_profile && has_arg(line, L"--restore")) {
             set_level(0);
             MessageBoxW(0, LEVEL_TEXT[0], TITLE, MB_OK | MB_ICONINFORMATION);
         }
-        int switched = has_arg(line, L"--xess") || has_arg(line, L"--fsr");
-        if (switched) WritePrivateProfileStringW(L"Tuning", L"Upscaler", has_arg(line, L"--xess") ? L"xess" : L"fsr", ini_path);
+        int switched = has_arg(line, L"--xess") || has_arg(line, L"--fsr") || has_arg(line, L"--fg-on") ||
+                       has_arg(line, L"--fg-off");
+        if (has_arg(line, L"--xess") || has_arg(line, L"--fsr"))
+            WritePrivateProfileStringW(L"Tuning", L"Upscaler", has_arg(line, L"--xess") ? L"xess" : L"fsr", ini_path);
+        if (has_arg(line, L"--fg-on") || has_arg(line, L"--fg-off"))
+            WritePrivateProfileStringW(L"Tuning", L"FrameGeneration", has_arg(line, L"--fg-off") ? L"off" : L"on", ini_path);
         if (can_profile && !has_arg(line, L"--no-profile") &&
             (switched || has_arg(line, L"--setup") || !exists(marker_path))) {
             static wchar_t old_marker[PATH_CHARS], older_marker[PATH_CHARS];
@@ -977,10 +1119,11 @@ void WINAPI start(void) {
             offered = 1;
         }
         /* A profile offered just now has not been tried yet: no stepping down before it has. */
-        if (logged) restart = after_gpu_reset(logged, !offered && (exists(marker_path) || !can_profile));
+        if (logged) restart = after_crash(logged, kind, !offered && (exists(marker_path) || !can_profile));
         else if (has_arg(line, L"--gpu-timeout")) restart = offer_gpu_timeout(0);
+        else if (has_arg(line, L"--pagefile")) restart = offer_pagefile(0);
         if (restart) {
-            MessageBoxW(0, L"GPU timeout raised. Restart Windows, then start VODKA with VODKA-CoreUltra.exe again.",
+            MessageBoxW(0, L"Done. Restart Windows for it to apply, then start VODKA with VODKA-CoreUltra.exe again.",
                         TITLE, MB_OK | MB_ICONINFORMATION);
             ExitProcess(0);
         }

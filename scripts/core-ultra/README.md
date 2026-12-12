@@ -34,10 +34,21 @@ Windows SmartScreen may say it "protected your PC" the first time, because the p
 | `--gpu-timeout` | Offers the longer GPU timeout now (see below). |
 | `--undo-gpu-timeout` | Puts Windows' GPU timeout back to its defaults (2 s / 5 s). |
 | `--restore` | Back to stability level 0: the full-quality profile. |
+| `--xess` / `--fsr` | The laptop profile with XeSS, or back to FSR (the default). |
+| `--fg-off` / `--fg-on` | Frame generation off (a steady 30 fps) or back on. |
+| `--pagefile` / `--undo-pagefile` | Offers the 16–32 GB page file now, or lets Windows manage it again. |
 
 What it does every time: reads your processor's layout, starts `vodka-launcher.exe` restricted to the P- and E-cores *before its first instruction* (the launcher and the game inherit that), and sets `LARP_CORES=free` and `LARP_THIN_THREADS` for that launch. It warns you if the laptop is on battery. On a processor that doesn't need it (8+ P-core threads), it starts VODKA unchanged.
 
 Always start VODKA through `VODKA-CoreUltra.exe`: VODKA keys its warm-start pipeline list on the `LARP_` settings a launch had, so switching between it and the plain launcher makes the next load build more pipelines.
+
+## Memory on a 32 GB laptop
+
+The Arc B390 has no memory of its own: the game, the GPU's textures and the Intel driver's compiled shaders all share the laptop's RAM. On a first load VODKA makes every pipeline the game has used before (about 95,000), 8 at a time, and keeps about 12,700 in memory. On 2026-12-12 that filled Windows' 39 GB (32 GB RAM plus a 6 GB page file) and the game crashed with memory at 99 %. On a hybrid laptop chip, `VODKA-CoreUltra.exe` therefore sets two of VODKA's own switches. `LARP_PRELOAD_NO_DEPTH=drawn` keeps only the pipelines the game has drawn. `LARP_PIPELINE_WORKERS=4` makes 4 at a time. A value you set yourself wins.
+
+After any crash, it also offers a 16–32 GB page file when Windows can promise less than RAM + 16 GB. It checks that the system drive has 40 GB free first, and if not, it says so. The page file needs administrator approval and then a restart.
+
+The Intel driver keeps its compiled shaders per program location, so leave the `vodka` folder where it is: moving it makes the next load compile everything again.
 
 ## If the game crashes after the loading screen (GPU Driver Reset, 0x887A0005 / 0x887A0006)
 

@@ -51,6 +51,10 @@ Fsr (default) or Xess, for the laptop profile on an Intel Arc. In VODKA up to 0.
 after XeSS started; VODKA's XeSS support is developed off Intel cards (Intel's DP4a path), and the Arc runs
 Intel's own XMX path. Xess is for trying it again after an Intel driver or VODKA update.
 
+.PARAMETER FrameGeneration
+On (default): frame generation 2x on the 30 fps base. Off: a steady 30 fps without it, after a crash inside
+the frame generator.
+
 .PARAMETER Stability
 0 (default): the full-quality profile. 1: the same, with the game's compute work run on the graphics
 queue (LARP_ONE_QUEUE=1, set when this script starts VODKA; VODKA-CoreUltra.exe sets it itself): no
@@ -90,6 +94,7 @@ param(
     [switch]$ApplyLaptopProfile,
     [ValidateRange(0, 2)][int]$Stability = 0,
     [ValidateSet('Fsr', 'Xess')][string]$Upscaler = 'Fsr',
+    [ValidateSet('On', 'Off')][string]$FrameGeneration = 'On',
     [switch]$FixGpuTimeout,
     [switch]$DryRun,
     [switch]$NoStart,
@@ -337,7 +342,7 @@ if ($ApplyLaptopProfile) {
             $upscalerName = if ($upscalerKey -eq 'xess') { 'XeSS' } else { 'FSR' }
             $want = [ordered]@{
                 upscaler = $upscalerKey; upscaler_mode = $mode
-                frame_generator = $upscalerKey; frame_generation = '2x'; frame_rate = '30'
+                frame_generator = $upscalerKey; frame_generation = $(if ($FrameGeneration -eq 'Off') { 'off' } else { '2x' }); frame_rate = '30'
                 reflex = 'off'; texture_detail = $textures
                 draw_scale = '100%'; crowd_density = '100%'; traffic_density = '100%'
                 # Laptop panels with this GPU peak around 170-500 nits: HDR10 there looks dimmer and flatter
@@ -359,7 +364,7 @@ if ($ApplyLaptopProfile) {
                 New-Item -ItemType Directory -Force -Path (Split-Path $ini -Parent) | Out-Null
                 if (Test-Path -LiteralPath $ini) { Copy-Item -LiteralPath $ini -Destination "$ini.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" }
                 [IO.File]::WriteAllLines($ini, [string[]]$lines, (New-Object Text.UTF8Encoding $false))
-                Say "Profile   : stability level $Stability, $upscalerName $mode, $upscalerName FG 2x at a 30 fps base (60 out), Reflex off, HDR off, textures $textures, full world detail -> $ini" 'Green'
+                Say "Profile   : stability level $Stability, $upscalerName $mode, $(if ($FrameGeneration -eq 'Off') { 'no frame generation, 30 fps' } else { "$upscalerName FG 2x at a 30 fps base (60 out)" }), Reflex off, HDR off, textures $textures, full world detail -> $ini" 'Green'
             }
         }
     }
