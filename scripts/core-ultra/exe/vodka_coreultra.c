@@ -1046,7 +1046,9 @@ static unsigned stability_level(void) {
 /* Frame generation turned off for this laptop ([Tuning] FrameGeneration=off; --fg-off, --fg-on). */
 static int frame_generation_off(void) {
     wchar_t value[8];
-    GetPrivateProfileStringW(L"Tuning", L"FrameGeneration", L"on", value, 8, ini_path);
+    /* Off unless turned on: on a Core Ultra X9 388H's Arc B390, XeSS's and FSR's frame generation each ended every
+       VODKA 0.6.3 run that reached the world (XeSS: GPU reset; FSR: an exception thrown inside its library). */
+    GetPrivateProfileStringW(L"Tuning", L"FrameGeneration", L"off", value, 8, ini_path);
     return value[0] == L'o' && value[1] == L'f';
 }
 
