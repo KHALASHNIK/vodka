@@ -397,8 +397,14 @@ fn check_gpu(facts: &Facts) -> Check {
             title,
             Status::Warn,
             format!(
-                "{vram}. VODKA is tested on NVIDIA; Intel Arc runs the same Direct3D 12 path (ray tracing, Shader Model 6.6) but is not tested. Use Intel XeSS for upscaling and frame generation (2× to 4× on Arc){}.",
-                if facts.integrated { ", Series S and 1080p" } else { "" }
+                "{vram}. VODKA is tested on NVIDIA; Intel Arc runs the same Direct3D 12 path (ray tracing, Shader Model 6.6) but is not tested. {}",
+                if facts.integrated {
+                    // A Core Ultra X9 388H's Arc B390 reset in every VODKA 0.6.3 run seconds after XeSS (upscaling or
+                    // frame generation) started; VODKA's XeSS is built off Intel cards, the Arc runs Intel's XMX path.
+                    "Use FSR for upscaling and frame generation, Series S and 1080p: XeSS has reset integrated Arc GPUs in VODKA."
+                } else {
+                    "Use Intel XeSS for upscaling and frame generation (2× to 4× on Arc)."
+                }
             ),
         ),
         0x1002 => Check::new(
@@ -434,7 +440,7 @@ fn check_preset(facts: &Facts, console: &str, texture: &str) -> Option<Check> {
         let (want_console, want_texture) = recommended_integrated_preset(facts.ram_gb);
         let title = "Settings for your integrated GPU";
         let ok = console == want_console && (texture == want_texture || (want_texture == "full" && texture == "default"));
-        let xess = if facts.vendor == 0x8086 { ", XeSS Quality with texture sharpness, XeSS frame generation 2× at a 30 fps base (a locked 60)" } else { "" };
+        let xess = if facts.vendor == 0x8086 { ", FSR Quality with texture sharpness, FSR frame generation 2× at a 30 fps base (a locked 60)" } else { "" };
         let textures = if want_texture == "full" {
             format!("full textures ({:.0} GB of memory is enough for them)", facts.ram_gb)
         } else {

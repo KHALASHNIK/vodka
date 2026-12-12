@@ -7,9 +7,12 @@
  * - Series S: the console profile whose GPU budget the B390 matches.
  * - Output matched to the panel's shape: 1920x1200 on a 16:10 panel, 1080p on 16:9, so the
  *   picture fills the screen without letterbox bars or stretching.
- * - XeSS Quality (renders at 2/3 of the output, on Arc's XMX units) with texture sharpness matched
+ * - FSR Quality (renders at 2/3 of the output) with texture sharpness matched. Not XeSS: on a Core
+ *   Ultra X9 388H's Arc B390, every VODKA 0.6.3 run with XeSS (upscaling or frame generation) ended
+ *   in a GPU reset seconds after XeSS started (VODKA's XeSS is built off Intel cards, the Arc runs
+ *   Intel's XMX path)
  *   to it (LOD bias log2(2/3) = -0.585, Intel's guidance), so textures keep the output's detail.
- * - A 30 fps base with XeSS frame generation 2x: a locked 60 that divides 60, 120 and 240 Hz
+ * - A 30 fps base with FSR frame generation 2x: a locked 60 that divides 60, 120 and 240 Hz
  *   evenly, and leaves the shared CPU/GPU power budget headroom against throttling.
  * - Full textures with 32 GB of memory, else one level down (the GPU's memory is the PC's).
  */
@@ -84,8 +87,8 @@ export function laptopProfile(input: ProfileInput): LaptopProfile {
     launch.useMfgUnlocker = false
     notes.push('Series S detail, ray tracing on, full draw distance and crowds')
     notes.push(resolution === 'default' ? 'Output 1080p' : `Output ${resolution.replace('x', '×')} to fill the 16:10 screen`)
-    notes.push('XeSS Quality with matched texture sharpness')
-    notes.push('30 fps base + XeSS frame generation 2× = a locked 60')
+    notes.push('FSR Quality with matched texture sharpness (XeSS resets this GPU in VODKA 0.6.3)')
+    notes.push('30 fps base + FSR frame generation 2× = a locked 60')
     notes.push('Async compute and HDR off for the integrated GPU and its laptop panel')
     notes.push(
       textures === 'full'
@@ -95,9 +98,9 @@ export function laptopProfile(input: ProfileInput): LaptopProfile {
     return {
       kind: 'intel-arc-integrated',
       title: {
-        upscaler: 'xess',
+        upscaler: 'fsr',
         upscaler_mode: 'quality',
-        frame_generator: 'xess',
+        frame_generator: 'fsr',
         frame_generation: '2x',
         frame_rate: '30',
         reflex: 'off',

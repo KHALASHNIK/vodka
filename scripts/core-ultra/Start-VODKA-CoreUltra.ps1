@@ -39,10 +39,17 @@ Switch Windows' power mode to Best performance (Settings > System > Power & batt
 
 .PARAMETER ApplyLaptopProfile
 Settings that keep the game's look and run steadily on this laptop, from its GPU, memory and screen
-(both files backed up first). Intel Arc integrated (no NVIDIA): Series S, XeSS Quality, XeSS frame
+(both files backed up first). Intel Arc integrated (no NVIDIA): Series S, FSR Quality, FSR frame
 generation 2x at a 30 fps base (a locked 60), Reflex off, full textures with 32 GB of memory (else
-one level down), full draw distance and crowds. Every GPU: output matched to a 16:10 screen,
+one level down), full draw distance and crowds. -Upscaler Xess uses XeSS and XeSS frame generation
+instead. Every GPU: output matched to a 16:10 screen,
 texture sharpness matched to the upscaler, hardware ray tracing. -ApplyIntelArcSettings is the same.
+
+.PARAMETER Upscaler
+Fsr (default) or Xess, for the laptop profile on an Intel Arc. In VODKA up to 0.6.3, on a Core Ultra X9
+388H with the Arc B390, every run with XeSS (upscaler or frame generation) ended in a GPU reset seconds
+after XeSS started; VODKA's XeSS support is developed off Intel cards (Intel's DP4a path), and the Arc runs
+Intel's own XMX path. Xess is for trying it again after an Intel driver or VODKA update.
 
 .PARAMETER Stability
 0 (default): the full-quality profile. 1: the same, with the game's compute work run on the graphics
@@ -82,6 +89,7 @@ param(
     [Alias('ApplyIntelArcSettings')]
     [switch]$ApplyLaptopProfile,
     [ValidateRange(0, 2)][int]$Stability = 0,
+    [ValidateSet('Fsr', 'Xess')][string]$Upscaler = 'Fsr',
     [switch]$FixGpuTimeout,
     [switch]$DryRun,
     [switch]$NoStart,
@@ -325,9 +333,11 @@ if ($ApplyLaptopProfile) {
             $ini = Join-Path $dataDir '7952987A\settings.ini'
             $textures = if ($ramGb -ge 28 -and $Stability -lt 2) { 'full' } else { '1 level down' }
             $mode = if ($Stability -ge 2) { 'balanced' } else { 'quality' }
+            $upscalerKey = $Upscaler.ToLowerInvariant()
+            $upscalerName = if ($upscalerKey -eq 'xess') { 'XeSS' } else { 'FSR' }
             $want = [ordered]@{
-                upscaler = 'xess'; upscaler_mode = $mode
-                frame_generator = 'xess'; frame_generation = '2x'; frame_rate = '30'
+                upscaler = $upscalerKey; upscaler_mode = $mode
+                frame_generator = $upscalerKey; frame_generation = '2x'; frame_rate = '30'
                 reflex = 'off'; texture_detail = $textures
                 draw_scale = '100%'; crowd_density = '100%'; traffic_density = '100%'
                 # Laptop panels with this GPU peak around 170-500 nits: HDR10 there looks dimmer and flatter
@@ -349,13 +359,13 @@ if ($ApplyLaptopProfile) {
                 New-Item -ItemType Directory -Force -Path (Split-Path $ini -Parent) | Out-Null
                 if (Test-Path -LiteralPath $ini) { Copy-Item -LiteralPath $ini -Destination "$ini.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" }
                 [IO.File]::WriteAllLines($ini, [string[]]$lines, (New-Object Text.UTF8Encoding $false))
-                Say "Profile   : stability level $Stability, XeSS $mode, XeSS FG 2x at a 30 fps base (60 out), Reflex off, HDR off, textures $textures, full world detail -> $ini" 'Green'
+                Say "Profile   : stability level $Stability, $upscalerName $mode, $upscalerName FG 2x at a 30 fps base (60 out), Reflex off, HDR off, textures $textures, full world detail -> $ini" 'Green'
             }
         }
     }
 
     # launcher-config.json: console, output size, texture sharpness (0.5.5 takes a number:
-    # log2(2/3) = -0.585 matches XeSS and DLSS Quality), hardware ray tracing.
+    # log2(2/3) = -0.585 matches FSR, XeSS and DLSS Quality), hardware ray tracing.
     if (-not $configFile) {
         Say 'Profile   : launcher-config.json not found; open the launcher once, then run this again.' 'Yellow'
     } else {
@@ -488,5 +498,5 @@ if ($affinity -ne 0) {
 if ($hasArc -and -not $hasNvidia -and -not $ApplyLaptopProfile) {
     Say ''
     Say 'Intel Arc tip: rerun with -ApplyLaptopProfile for settings that keep the look and run steadily' 'Cyan'
-    Say '               (Series S, XeSS Quality + matched texture sharpness, XeSS FG 2x at 30 fps = 60, full world detail).' 'Cyan'
+    Say '               (Series S, FSR Quality + matched texture sharpness, FSR FG 2x at 30 fps = 60, full world detail).' 'Cyan'
 }

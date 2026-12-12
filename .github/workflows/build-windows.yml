@@ -86,11 +86,31 @@ jobs:
             Tee-Object -FilePath (Join-Path $logs 'build.log')
           if (-not $? -or -not (Test-Path dist\vodka-win64.zip)) { throw 'build-release.ps1 failed' }
 
+      - name: Add the runtimes (ready to run)
+        shell: powershell
+        run: |
+          # VODKA's own downloader, with its pinned SHA-256s: Direct3D 12 Agility SDK, SDL3, FSR and XeSS
+          # (no NVIDIA runtimes: this build is for an Intel laptop). Their licenses come with them.
+          $ErrorActionPreference = 'Stop'
+          $ready = Join-Path $env:RUNNER_TEMP 'vodka-win64'
+          if (Test-Path $ready) { Remove-Item -Recurse -Force $ready }
+          Expand-Archive -LiteralPath dist\vodka-win64.zip -DestinationPath $ready
+          $root = (Get-ChildItem -LiteralPath $ready -Recurse -Filter vodka.exe | Select-Object -First 1).DirectoryName
+          & (Join-Path $root 'scripts\get-runtimes.ps1') -Destination $root -Components D3D12, SDL3, FSR, XeSS *>&1 |
+            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'logs\runtimes.log')
+          foreach ($file in 'D3D12\D3D12Core.dll', 'SDL3.dll', 'fsr\amd_fidelityfx_loader_dx12.dll', 'xess\libxess.dll', 'xess\libxess_fg.dll') {
+            if (-not (Test-Path (Join-Path $root $file))) { throw "runtime missing after get-runtimes.ps1: $file" }
+          }
+          Compress-Archive -Path (Join-Path $root '*') -DestinationPath dist\vodka-win64-ready.zip -CompressionLevel Optimal
+          Get-ChildItem -Recurse $root | Where-Object { -not $_.PSIsContainer } | ForEach-Object { $_.FullName.Substring($root.Length + 1) } |
+            Set-Content (Join-Path $env:RUNNER_TEMP 'logs\ready-files.txt')
+
       - uses: actions/upload-artifact@v4
         with:
           name: vodka-win64-${{ env.TARGET_CPU }}
           path: |
             dist/vodka-win64.zip
+            dist/vodka-win64-ready.zip
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -104,18 +124,18 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'binaries'
           New-Item -ItemType Directory -Force $out | Out-Null
           # 45 MB parts: GitHub refuses files over 100 MB and warns above 50 MB.
-          $zip = [IO.File]::OpenRead((Resolve-Path dist\vodka-win64.zip))
+          $zip = [IO.File]::OpenRead((Resolve-Path dist\vodka-win64-ready.zip))
           $buffer = New-Object byte[] (45MB)
           $part = 0
           while (($read = $zip.Read($buffer, 0, $buffer.Length)) -gt 0) {
-            $name = Join-Path $out ('vodka-win64.zip.part{0:D3}' -f $part)
+            $name = Join-Path $out ('vodka-win64-ready.zip.part{0:D3}' -f $part)
             $file = [IO.File]::Create($name); $file.Write($buffer, 0, $read); $file.Close()
             $part++
           }
           $zip.Close()
           Copy-Item dist\SHA256SUMS.txt $out
           Copy-Item (Join-Path $env:RUNNER_TEMP 'logs\*.log') $out
-          (Get-FileHash dist\vodka-win64.zip -Algorithm SHA256).Hash.ToLower() | Set-Content (Join-Path $out 'vodka-win64.zip.sha256')
+          (Get-FileHash dist\vodka-win64-ready.zip -Algorithm SHA256).Hash.ToLower() | Set-Content (Join-Path $out 'vodka-win64-ready.zip.sha256')
           @("commit $env:GITHUB_SHA", "target-cpu $env:TARGET_CPU", "run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "status success") |
             Set-Content (Join-Path $out 'BUILD.txt')
           Set-Location $out

@@ -12,7 +12,7 @@
  *  3. after a run that ended in a GPU reset (crashes.log, 0x887A0005/6/7), offers the next step:
  *     Windows' GPU timeout raised from 2 s to 10 s (TdrDelay; administrator approval, then a
  *     restart), then stability level 1 (the title's compute work on the graphics queue,
- *     LARP_ONE_QUEUE=1; no visual change), then level 2 (XeSS Balanced, textures one level down);
+ *     LARP_ONE_QUEUE=1; no visual change), then level 2 (Balanced upscaling, textures one level down);
  *     and the next run records where the GPU stopped (LARP_D3D12_DRED=hw);
  *  4. starts vodka-launcher.exe suspended, restricts it to the P- and E-cores, sets LARP_CORES=free
  *     and LARP_THIN_THREADS for it, and lets it run: vodka.exe, started when you press Play,
@@ -23,7 +23,9 @@
  * Switches: --info (show the layout and what it would do, start nothing), --setup (offer the
  * laptop profile again), --no-profile (never offer it), --find (choose the VODKA folder again),
  * --gpu-timeout (offer the GPU timeout now), --undo-gpu-timeout (Windows' defaults again),
- * --restore (stability level 0: the full-quality profile again).
+ * --restore (stability level 0: the full-quality profile again), --xess (the profile with XeSS and XeSS
+ * frame generation, to try them; on the Arc B390 they ended every VODKA 0.6.3 run in a GPU reset) and
+ * --fsr (back to FSR and FSR frame generation, the default).
  *
  * Plain C with no C runtime: kernel32, user32, comdlg32, advapi32 and shell32 only. Built by build.sh
  * with clang and lld-link.
@@ -729,6 +731,13 @@ static unsigned stability_level(void) {
     return level > 2 ? 2u : (unsigned)level;
 }
 
+/* "xess" or "fsr" (the default): the laptop profile's upscaler and frame generation. */
+static int profile_xess(void) {
+    wchar_t value[8];
+    GetPrivateProfileStringW(L"Tuning", L"Upscaler", L"fsr", value, 8, ini_path);
+    return value[0] == L'x' || value[0] == L'X';
+}
+
 static int apply_profile(unsigned level) {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -743,6 +752,7 @@ static int apply_profile(unsigned level) {
     wcat(command, TEXT_CHARS, launcher_path);
     wcat(command, TEXT_CHARS, L"\" -ApplyLaptopProfile -BestPerformance -NoStart -Stability ");
     wcat_uint(command, TEXT_CHARS, level);
+    wcat(command, TEXT_CHARS, profile_xess() ? L" -Upscaler Xess" : L" -Upscaler Fsr");
     wcat(command, TEXT_CHARS, L" -LogPath \"");
     wcat(command, TEXT_CHARS, log_path);
     wcat(command, TEXT_CHARS, L"\"");
@@ -759,26 +769,43 @@ static void write_marker(void) {
     if (f != INVALID_HANDLE) CloseHandle(f);
 }
 
+#define UPDATE_TEXT \
+    L"Apply the updated laptop profile?\n\n"\
+                 L"New in it: FSR Quality and FSR frame generation 2\x00d7 in place of XeSS. On this laptop every VODKA "\
+                 L"run with XeSS (upscaling or frame generation) ended in a GPU reset seconds after XeSS started: "\
+                 L"VODKA's XeSS support is built off Intel cards, and the Arc runs Intel's own XMX path. FSR looks "\
+                 L"close to XeSS at Quality and runs on any GPU. Also: async compute, MFG-Unlocker and HDR off. As "\
+                 L"before: Series S detail, ray tracing, full draw distance and crowds, full textures with 32 GB, "\
+                 L"a 30 fps base doubled to 60, Best performance power mode.\n\n"\
+                 L"settings.ini and launcher-config.json are backed up first. (VODKA-CoreUltra.exe --xess: the "\
+                 L"same with XeSS, to try it.)\n\n"\
+                 L"Yes: apply it.   No: keep your settings (not asked again).   Cancel: quit."
+#define FIRST_FSR \
+    L"Apply the laptop profile now?\n\n"\
+                 L"It keeps the game's look and makes it run steadily on this laptop: Series S detail, ray tracing, "\
+                 L"full draw distance and crowds, full textures with 32 GB of memory; output matched to a 16:10 "\
+                 L"screen; "L"FSR Quality with matched texture sharpness; FSR frame generation 2\x00d7 on a 30 fps base "\
+                 L"(a locked 60); async compute, MFG-Unlocker and HDR off for the Arc GPU; and Windows' Best "\
+                 L"performance power mode.\n\n"\
+                 L"settings.ini and launcher-config.json are backed up first.\n\n"\
+                 L"Yes: apply it, then start VODKA.   No: just start VODKA (not asked again).   Cancel: quit.\n"\
+                 L"(Run VODKA-CoreUltra.exe --setup to be asked again; --xess for XeSS in place of FSR.)"
+#define FIRST_XESS \
+    L"Apply the laptop profile now?\n\n"\
+                 L"It keeps the game's look and makes it run steadily on this laptop: Series S detail, ray tracing, "\
+                 L"full draw distance and crowds, full textures with 32 GB of memory; output matched to a 16:10 "\
+                 L"screen; "L"XeSS Quality with matched texture sharpness; XeSS frame generation 2\x00d7 on a 30 fps base "\
+                 L"(a locked 60); async compute, MFG-Unlocker and HDR off for the Arc GPU; and Windows' Best "\
+                 L"performance power mode.\n\n"\
+                 L"settings.ini and launcher-config.json are backed up first.\n\n"\
+                 L"Yes: apply it, then start VODKA.   No: just start VODKA (not asked again).   Cancel: quit.\n"\
+                 L"(Run VODKA-CoreUltra.exe --setup to be asked again; --xess for XeSS in place of FSR.)"
+
 static void offer_profile(int update) {
     int answer = MessageBoxW(
         0,
-        update ? L"Apply the updated laptop profile (Arc stability update)?\n\n"
-                 L"New in it: async compute off and MFG-Unlocker off (both NVIDIA-tuned; the second GPU queue's "
-                 L"cross-queue waits are the riskiest path on a new Intel driver) and HDR off (this laptop's panel "
-                 L"is brighter and more vivid in SDR). Everything else is as before: Series S detail, ray tracing, "
-                 L"full draw distance and crowds, full textures with 32 GB, XeSS Quality, XeSS frame generation "
-                 L"2\x00d7 on a 30 fps base, Best performance power mode.\n\n"
-                 L"settings.ini and launcher-config.json are backed up first.\n\n"
-                 L"Yes: apply it.   No: keep your settings (not asked again).   Cancel: quit."
-               : L"Apply the laptop profile now?\n\n"
-                 L"It keeps the game's look and makes it run steadily on this laptop: Series S detail, ray tracing, "
-                 L"full draw distance and crowds, full textures with 32 GB of memory; output matched to a 16:10 "
-                 L"screen; XeSS Quality with matched texture sharpness; XeSS frame generation 2\x00d7 on a 30 fps base "
-                 L"(a locked 60); async compute, MFG-Unlocker and HDR off for the Arc GPU; and Windows' Best "
-                 L"performance power mode.\n\n"
-                 L"settings.ini and launcher-config.json are backed up first.\n\n"
-                 L"Yes: apply it, then start VODKA.   No: just start VODKA (not asked again).   Cancel: quit.\n"
-                 L"(Run VODKA-CoreUltra.exe --setup to be asked again.)",
+        update ? UPDATE_TEXT
+               : profile_xess() ? FIRST_XESS : FIRST_FSR,
         TITLE, MB_YESNOCANCEL | MB_ICONQUESTION);
     if (answer == IDCANCEL) ExitProcess(0);
     if (answer == IDYES) {
@@ -844,7 +871,7 @@ static const wchar_t *const LEVEL_TEXT[3] = {
     L"Level 0: the full-quality laptop profile.",
     L"Level 1: the full-quality profile, with the game's compute work run on the graphics queue "
     L"(LARP_ONE_QUEUE=1): no change to the picture, a little less speed in busy scenes.",
-    L"Level 2: level 1 plus XeSS Balanced (a lower internal resolution, sharpened back up) and textures one "
+    L"Level 2: level 1 plus Balanced upscaling (a lower internal resolution, sharpened back up) and textures one "
     L"level down: a lighter load on the shared memory and GPU.",
 };
 
@@ -899,7 +926,7 @@ void WINAPI start(void) {
 
     wset(ini_path, PATH_CHARS, self_dir); wcat(ini_path, PATH_CHARS, L"VODKA-CoreUltra.ini");
     wset(script_path, PATH_CHARS, self_dir); wcat(script_path, PATH_CHARS, L"Start-VODKA-CoreUltra.ps1");
-    wset(marker_path, PATH_CHARS, self_dir); wcat(marker_path, PATH_CHARS, L"VODKA-CoreUltra.profile-v2");
+    wset(marker_path, PATH_CHARS, self_dir); wcat(marker_path, PATH_CHARS, L"VODKA-CoreUltra.profile-v3");
     wset(log_path, PATH_CHARS, self_dir); wcat(log_path, PATH_CHARS, L"VODKA-CoreUltra-profile.log");
     if (!GetSystemDirectoryW(powershell_path, PATH_CHARS - 64)) powershell_path[0] = 0;
     wcat(powershell_path, PATH_CHARS, L"\\WindowsPowerShell\\v1.0\\powershell.exe");
@@ -937,11 +964,16 @@ void WINAPI start(void) {
             set_level(0);
             MessageBoxW(0, LEVEL_TEXT[0], TITLE, MB_OK | MB_ICONINFORMATION);
         }
-        if (can_profile && !has_arg(line, L"--no-profile") && (has_arg(line, L"--setup") || !exists(marker_path))) {
-            static wchar_t old_marker[PATH_CHARS];
+        int switched = has_arg(line, L"--xess") || has_arg(line, L"--fsr");
+        if (switched) WritePrivateProfileStringW(L"Tuning", L"Upscaler", has_arg(line, L"--xess") ? L"xess" : L"fsr", ini_path);
+        if (can_profile && !has_arg(line, L"--no-profile") &&
+            (switched || has_arg(line, L"--setup") || !exists(marker_path))) {
+            static wchar_t old_marker[PATH_CHARS], older_marker[PATH_CHARS];
             wset(old_marker, PATH_CHARS, self_dir);
-            wcat(old_marker, PATH_CHARS, L"VODKA-CoreUltra.profile-done");
-            offer_profile(exists(old_marker));
+            wcat(old_marker, PATH_CHARS, L"VODKA-CoreUltra.profile-v2");
+            wset(older_marker, PATH_CHARS, self_dir);
+            wcat(older_marker, PATH_CHARS, L"VODKA-CoreUltra.profile-done");
+            offer_profile(exists(old_marker) || exists(older_marker));
             offered = 1;
         }
         /* A profile offered just now has not been tried yet: no stepping down before it has. */
