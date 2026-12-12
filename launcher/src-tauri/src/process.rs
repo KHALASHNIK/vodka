@@ -266,6 +266,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DS_TRIGGER_STRENGTH",
     "LARP_DS_LIGHTBAR",
     "LARP_MIP_BIAS",
+    // CPU Core Placement: `fastest` or `free`, else unset for the runtime's own choice.
+    "LARP_CORES",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
 ];
