@@ -7122,7 +7122,10 @@ impl Host {
     fn open_prelude(&self, queue: usize, prelude: &mut Vec<PreludeWork<CardFill>>) -> SubmissionTail<'static> {
         let compute = queue == crate::queues::COMPUTE && crate::queues::async_compute();
         let Some(small) = self.small_list_for(compute) else {
-            fail(format_args!("no host list for the submission prelude"));
+            // No list because the device is gone: what DRED recorded (the fault, the breadcrumbs) goes
+            // with the failure, as on the other removal paths.
+            let data = if dred_hw_on() { self.removal_data(&[]) } else { String::new() };
+            fail(format_args!("no host list for the submission prelude{data}"));
         };
         Self::record_prelude(&small.1, prelude, None);
         SubmissionTail::Prelude(compute, small)

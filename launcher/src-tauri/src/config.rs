@@ -262,7 +262,9 @@ impl Config {
                     config.launch.subrender_workers = clamped;
                     dirty = true;
                 }
-                if config.launch.rt != "hardware" {
+                // "off" stays: rays against an empty TLAS, no BVH builds (LARP_RT=off), to tell a GPU
+                // that faults in ray tracing from one that doesn't; anything else is "hardware".
+                if !matches!(config.launch.rt.as_str(), "hardware" | "off") {
                     config.launch.rt = "hardware".into();
                     dirty = true;
                 }
@@ -558,15 +560,12 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_rt_off_to_hardware() {
+    fn keeps_rt_off_and_migrates_other_values_to_hardware() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("launcher-config.json"),
-            r#"{"launch": {"rt": "off"}}"#,
-        )
-        .unwrap();
-        let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.rt, "hardware");
+        fs::write(dir.path().join("launcher-config.json"), r#"{"launch": {"rt": "off"}}"#).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.rt, "off");
+        fs::write(dir.path().join("launcher-config.json"), r#"{"launch": {"rt": "software"}}"#).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.rt, "hardware");
     }
 
     #[test]

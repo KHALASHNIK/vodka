@@ -457,7 +457,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
 
     child
-        .env("LARP_RT", "hardware")
+        .env("LARP_RT", if launch.rt == "off" { "off" } else { "hardware" })
         .env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
