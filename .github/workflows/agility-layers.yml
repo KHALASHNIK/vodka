@@ -13,7 +13,7 @@ on:
     paths: ['.github/workflows/agility-layers.yml']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   layers:
@@ -51,3 +51,19 @@ jobs:
           name: agility-1.620.2-debug-layer
           path: ${{ runner.temp }}/out/*
           if-no-files-found: error
+
+      - name: Commit to the agility-debug-layer branch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          $repo = Join-Path $env:RUNNER_TEMP 'branch'
+          git init -q $repo
+          Copy-Item (Join-Path $out '*') $repo
+          Set-Location $repo
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -q -b agility-debug-layer
+          git add -A
+          git commit -q -m "Agility SDK 1.620.2 debug layer from ${{ github.sha }} (run ${{ github.run_id }})"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" agility-debug-layer
