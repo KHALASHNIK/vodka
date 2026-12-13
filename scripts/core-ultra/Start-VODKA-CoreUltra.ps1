@@ -43,7 +43,7 @@ Settings that keep the game's look and run steadily on this laptop, from its GPU
 generation 2x at a 30 fps base (a locked 60), Reflex off, full textures with 32 GB of memory (else
 one level down), full draw distance and crowds. -Upscaler Xess uses XeSS and XeSS frame generation
 instead. Every GPU: output matched to a 16:10 screen,
-texture sharpness matched to the upscaler, hardware ray tracing. -ApplyIntelArcSettings is the same.
+texture sharpness matched to the upscaler, ray tracing off on an integrated Arc (it stops the B390). -ApplyIntelArcSettings is the same.
 
 .PARAMETER Upscaler
 Fsr (default) or Xess, for the laptop profile on an Intel Arc. In VODKA up to 0.6.3, on a Core Ultra X9
@@ -336,7 +336,9 @@ if ($ApplyLaptopProfile) {
             Say 'Profile   : could not find VODKA''s data folder; open the launcher once, then run this again.' 'Yellow'
         } else {
             $ini = Join-Path $dataDir '7952987A\settings.ini'
-            $textures = if ($ramGb -ge 28 -and $Stability -lt 2) { 'full' } else { '1 level down' }
+            # Full textures with 28 GB or more at every level: the GPU resets on this laptop are not memory load
+            # (DRED: page faults in the driver's own memory with 17 GB of the budget free).
+            $textures = if ($ramGb -ge 28) { 'full' } else { '1 level down' }
             $mode = if ($Stability -ge 2) { 'balanced' } else { 'quality' }
             $upscalerKey = $Upscaler.ToLowerInvariant()
             $upscalerName = if ($upscalerKey -eq 'xess') { 'XeSS' } else { 'FSR' }
@@ -370,12 +372,16 @@ if ($ApplyLaptopProfile) {
     }
 
     # launcher-config.json: console, output size, texture sharpness (0.5.5 takes a number:
-    # log2(2/3) = -0.585 matches FSR, XeSS and DLSS Quality), hardware ray tracing.
+    # log2(2/3) = -0.585 matches FSR, XeSS and DLSS Quality), ray tracing (off on an integrated Arc).
     if (-not $configFile) {
         Say 'Profile   : launcher-config.json not found; open the launcher once, then run this again.' 'Yellow'
     } else {
         $text = Get-Content -Raw -Encoding UTF8 -LiteralPath $configFile
-        $edits = [ordered]@{ resolution = """$resolution"""; mipBias = '-0.585'; rt = '"hardware"' }
+        # Ray tracing: off on an integrated Arc. Hardware ray tracing stops the Arc B390 at the world's first frames
+        # in VODKA 0.7.0 (DRED: a compute dispatch that never ends), and a stability level applied with it on
+        # (2026-12-13) put it back on behind the launcher's own laptop profile, which keeps it off.
+        $rtValue = if ($integratedArc) { '"off"' } else { '"hardware"' }
+        $edits = [ordered]@{ resolution = """$resolution"""; mipBias = '-0.585'; rt = $rtValue }
         if ($integratedArc) {
             $edits['console'] = '"series-s"'
             # 0.5.5 takes an integrated GPU's 128 MB "dedicated" figure for its memory and would shrink
@@ -401,7 +407,7 @@ if ($ApplyLaptopProfile) {
             try { $changed | ConvertFrom-Json | Out-Null } catch { throw "The edited launcher-config.json would not be valid JSON; nothing was written." }
             Copy-Item -LiteralPath $configFile -Destination "$configFile.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
             [IO.File]::WriteAllText($configFile, $changed, (New-Object Text.UTF8Encoding $false))
-            Say "Profile   : output $resolution, texture sharpness -0.585, ray tracing on$(if ($integratedArc) { ", Series S, streaming budget $streamMb MB, async compute off, MFG-Unlocker off" }) -> $configFile" 'Green'
+            Say "Profile   : output $resolution, texture sharpness -0.585, ray tracing $(if ($integratedArc) { 'off' } else { 'on' })$(if ($integratedArc) { ", Series S, streaming budget $streamMb MB, async compute off, MFG-Unlocker off" }) -> $configFile" 'Green'
         }
         if (-not $DryRun) { $profileApplied = $true }
     }
