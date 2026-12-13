@@ -15,6 +15,7 @@ on:
     branches: [core-ultra-0.7.0, core-ultra-0.6.3]
     paths-ignore:
       - '**/*.md'
+      - '.github/workflows/agility-layers.yml'
   workflow_dispatch:
     inputs:
       target_cpu:
