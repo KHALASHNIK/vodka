@@ -1215,13 +1215,30 @@ static void start_launcher(const Kinds *k) {
     if (k->island_cores) {
         /* A hybrid laptop chip: its GPU shares the PC's memory. VODKA keeps every pipeline of earlier runs it
            has a use for in memory from the start (12,700 here) and makes them 8 at a time; with the Intel
-           driver's shader compiler beside them that filled 32 GB. Keep the ones the game has drawn, make 4
-           at a time. Neither is one of the launcher's own LARP_ keys, and a value already set wins. */
+           driver's shader compiler beside them that filled 32 GB. Keep the ones the game has drawn. Neither is one of the launcher's own LARP_ keys, and a value already set wins. */
         wchar_t value[16];
         if (!GetEnvironmentVariableW(L"LARP_PRELOAD_NO_DEPTH", value, 16))
             SetEnvironmentVariableW(L"LARP_PRELOAD_NO_DEPTH", L"drawn");
-        if (!GetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", value, 16))
-            SetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", L"4");
+        /* Pipeline workers: as many as the free memory carries while the game is held at its start screen
+           making pipelines (1.5 GB each, 6 GB left over, 4 to 12; it was 4, which made a full rebuild take an
+           hour), and 4 once the world runs (LARP_IN_WORLD_PIPELINE_WORKERS). The start-screen workers run
+           unbound at normal priority; in the world they go to the low-power cores. */
+        if (!GetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", value, 16)) {
+            MEMORYSTATUSEX m;
+            unsigned n = 4;
+            memset(&m, 0, sizeof m);
+            m.dwLength = sizeof m;
+            if (GlobalMemoryStatusEx(&m) && m.ullAvailPhys > 6 * GIB)
+                n = (unsigned)((m.ullAvailPhys - 6 * GIB) / (3 * GIB / 2));
+            if (n < 4) n = 4;
+            if (n > 12) n = 12;
+            value[0] = 0;
+            wcat_uint(value, 16, n);
+            SetEnvironmentVariableW(L"LARP_PIPELINE_WORKERS", value);
+            WritePrivateProfileStringW(L"State", L"PipelineWorkers", value, ini_path);
+        }
+        if (!GetEnvironmentVariableW(L"LARP_IN_WORLD_PIPELINE_WORKERS", value, 16))
+            SetEnvironmentVariableW(L"LARP_IN_WORLD_PIPELINE_WORKERS", L"4");
         /* The Core Ultra build's switch (an upstream build ignores it): the title's programs that walk console
            ray-tracing structures nothing builds are not dispatched; the Arc B390 hung for good right after them. */
         if (!GetEnvironmentVariableW(L"LARP_RT_UNBUILT", value, 16))
