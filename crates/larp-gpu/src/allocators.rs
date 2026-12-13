@@ -112,11 +112,76 @@ fn lock(pooled: &Pooled) -> std::sync::MutexGuard<'_, State> {
 /// Allocators reset, with no list recorded from them, by kind.
 static FREE: Mutex<[Vec<Arc<Pooled>>; 3]> = Mutex::new([Vec::new(), Vec::new(), Vec::new()]);
 
-/// Resets an allocator no lease and no thread holds and keeps it for reuse.
-/// (Nothing else can reach it: no thread takes it, no list is on it.)
+/// Allocators every lease gave back, not reset yet: each with the host submission
+/// ([`crate::host::started`]) that must have finished before its reset ([`grace`]).
+static WAITING: Mutex<std::collections::VecDeque<(u64, Arc<Pooled>)>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+/// `LARP_ALLOCATOR_GRACE=1|0` (default on with an Intel host): an allocator whose leases all
+/// came back is reset only once every host submission started by then, and the one after it,
+/// has finished. On an Arc B390 (Core Ultra X9 388H) the title's indirect mesh draws took GPU
+/// page faults at `0x8000'0xxx'f000`, the last 4 KiB page of a 64 KiB block, in no
+/// allocation of D3D12's, in a different program each run, 15 s to 12 min into play
+/// (2026-12-13, seven runs): where the driver keeps a block's dynamic state, from the top
+/// down, in memory a command allocator owns. Clamped records, whole buffers and the AMD forms
+/// of the translation did not stop it. An allocator reset under a list the card still runs
+/// would read so there; with the grace, none can be. It costs allocators kept a few frames
+/// longer.
+fn grace() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_ALLOCATOR_GRACE").ok().as_deref().map(str::trim) {
+            Some("1" | "on") => true,
+            Some("0" | "off") => false,
+            _ => crate::rt::host_vendor() == 0x8086,
+        };
+        tracing::info!(on, "command allocators: reset only after the submissions started before (LARP_ALLOCATOR_GRACE)");
+        on
+    })
+}
+
+/// Allocators in [`WAITING`] longest (at most, since the last report).
+static WAITING_MOST: AtomicU64 = AtomicU64::new(0);
+
+/// Resets the allocators of [`WAITING`] whose submission has finished.
+fn reset_waiting() {
+    let finished = crate::host::finished();
+    loop {
+        let ready = {
+            let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+            match waiting.front() {
+                Some((at, _)) if *at <= finished => waiting.pop_front().map(|(_, p)| p),
+                _ => None,
+            }
+        };
+        match ready {
+            Some(pooled) => reset_and_keep(pooled),
+            None => break,
+        }
+    }
+}
+
+/// An allocator no lease and no thread holds: reset and kept for reuse, at once or, with
+/// [`grace`], once the submissions started so far and the next have finished. (Nothing else
+/// can reach it: no thread takes it, no list is on it.) Copy queue allocators are reset at once.
 fn free(pooled: Arc<Pooled>) {
+    if pooled.kind != COPY && grace() {
+        let at = crate::host::started() + 1;
+        if crate::host::finished() < at {
+            let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+            waiting.push_back((at, pooled));
+            WAITING_MOST.fetch_max(waiting.len() as u64, Relaxed);
+            return;
+        }
+    }
+    reset_and_keep(pooled);
+}
+
+/// Resets `pooled` and keeps it for reuse ([`free`]).
+fn reset_and_keep(pooled: Arc<Pooled>) {
     // SAFETY: every list recorded from it since its reset gave its lease
-    // back: none is recording, and none the card may still run.
+    // back: none is recording, and none the card may still run (with
+    // [`grace`]: every submission started when the last came back has finished).
     if let Err(e) = unsafe { pooled.allocator.Reset() } {
         crate::host::fail(format_args!("a command allocator did not reset ({e})"));
     }
@@ -240,6 +305,9 @@ fn claim(pooled: &Pooled, frame: u64) -> bool {
 /// A reset allocator of `kind`, kept or made, taken by a thread (`taken`)
 /// or by one list alone.
 fn take(kind: usize, taken: bool) -> windows::core::Result<Arc<Pooled>> {
+    if kind != COPY && grace() {
+        reset_waiting();
+    }
     let kept = FREE.lock().unwrap_or_else(|e| e.into_inner())[kind].pop();
     let pooled = match kept {
         Some(p) => p,
@@ -317,6 +385,8 @@ pub(crate) fn sent_untouched() {
 pub(crate) fn log(frames: f64) {
     let [used, reset, lists, skipped] = [USED, RESET, LISTS, SKIPPED].map(|i| COUNTS[i].swap(0, Relaxed));
     let free = FREE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(Vec::len).sum::<usize>();
+    let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner()).len();
+    let waiting_most = WAITING_MOST.swap(waiting as u64, Relaxed);
     #[cfg(feature = "diagnostics")]
     let untouched = format!(
         "; host lists sent that hold no work (no draw, dispatch, copy, clear, texture state or bottom-of-pipe write) {:.1}",
@@ -326,7 +396,8 @@ pub(crate) fn log(frames: f64) {
     let untouched = "";
     tracing::debug!(
         "command allocators a frame: {:.1} recorded into, {:.1} lists opened on them ({:.1} an allocator), {:.1} reset; \
-         {} alive, {free} of them reset and free; host lists not sent as they held nothing {:.1}{untouched}",
+         {} alive, {free} of them reset and free, {waiting} waiting for their submissions (at most {waiting_most}); \
+         host lists not sent as they held nothing {:.1}{untouched}",
         used as f64 / frames,
         lists as f64 / frames,
         lists as f64 / used.max(1) as f64,

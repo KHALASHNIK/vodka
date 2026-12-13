@@ -16182,6 +16182,7 @@ impl Host {
                     cache_coherent = architecture.CacheCoherentUMA.as_bool(),
                     "host device: an integrated GPU (UMA); its memory is the PC's memory shared with it"
                 );
+                probe_addresses(&self.device);
             }
             uma
         })
@@ -18388,4 +18389,70 @@ mod removal_report_tests {
         assert!(text.contains("; command 5 (op 42 DispatchMesh): second"), "{text}");
         assert!(!text.contains("command 7"), "{text}");
     }
+}
+
+/// Diagnostics, once on an integrated host: the GPU addresses the driver gives a buffer of
+/// each kind of memory the layer makes (committed on the card, committed for uploads, placed
+/// in a card heap, placed in a heap the CPU maps as the title's memory copies are), each
+/// let go at once. A GPU page fault in no allocation (`Host::removal_data`) then shows whose
+/// address range it lies in: the layer's memory, or the driver's own.
+fn probe_addresses(device: &ID3D12Device) {
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Alignment: 0,
+        Width: 65536,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_UNKNOWN,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: D3D12_RESOURCE_FLAG_NONE,
+    };
+    let address = |r: Option<ID3D12Resource>| {
+        // SAFETY: a live buffer of ours.
+        r.map(|r| format!("{:#x}", unsafe { r.GetGPUVirtualAddress() })).unwrap_or_else(|| "none".to_owned())
+    };
+    let committed = |kind: D3D12_HEAP_TYPE, state: D3D12_RESOURCE_STATES| {
+        let heap = D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation into our out pointer.
+        let ok = unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, None, &mut made) };
+        address(ok.ok().and(made))
+    };
+    let placed = |properties: D3D12_HEAP_PROPERTIES| {
+        let heap_desc = D3D12_HEAP_DESC {
+            SizeInBytes: 1 << 20,
+            Properties: properties,
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation into our out pointer.
+        let Some(heap) = unsafe { device.CreateHeap(&heap_desc, &mut heap) }.ok().and(heap) else {
+            return "none".to_owned();
+        };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: a buffer at the start of our live heap.
+        let ok = unsafe {
+            device.CreatePlacedResource(&heap, 0, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made)
+        };
+        address(ok.ok().and(made))
+    };
+    let card = committed(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+    let upload = committed(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    let card_heap = placed(D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() });
+    let mapped_heap = placed(D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_CUSTOM,
+        CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+        MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+        ..Default::default()
+    });
+    tracing::info!(
+        card,
+        upload,
+        card_heap,
+        mapped_heap,
+        "host GPU addresses (diagnostics): where the driver puts a buffer of each kind of memory the layer makes"
+    );
 }

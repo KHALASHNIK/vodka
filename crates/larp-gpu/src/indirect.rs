@@ -771,7 +771,10 @@ pub(crate) fn bound_guarded(
 const OWN_COUNT: u32 = 128;
 
 /// Whether indirect mesh executions run from clamped records with a count of their own
-/// (`LARP_CLAMP_MESH=1|0`; on by default on Intel). On an Arc B390 (Core Ultra X9 388H) the
+/// (`LARP_CLAMP_MESH=1` turns it on; off by default). With it on (Arc B390, 2026-12-13) the
+/// fault below came again 15 s into play, the clamp's dispatch done before the faulting
+/// execution: the title's mesh executions are one record each, with no count buffer, and the
+/// barrier after each clamp kept the 250 or so a list runs from overlapping. On an Arc B390 (Core Ultra X9 388H) the
 /// title's indirect mesh draws, executed as the title made them (only split dispatches, guarded
 /// lighting dispatches and rectangles go through the clamp since upstream dropped it for the
 /// rest), faulted at GPU addresses `0x8000'0xxx'x000` in no allocation, in a different mesh
@@ -784,10 +787,11 @@ pub(crate) fn mesh_clamp_enabled() -> bool {
     *ON.get_or_init(|| {
         let on = match std::env::var("LARP_CLAMP_MESH").ok().as_deref().map(str::trim) {
             Some("1" | "on") => true,
-            Some("0" | "off") => false,
-            _ => crate::rt::host_vendor() == 0x8086,
+            _ => false,
         };
-        tracing::info!(on, "indirect mesh executions: clamped records and their own count (LARP_CLAMP_MESH)");
+        if on {
+            tracing::info!(on, "indirect mesh executions: clamped records and their own count (LARP_CLAMP_MESH)");
+        }
         on
     })
 }
