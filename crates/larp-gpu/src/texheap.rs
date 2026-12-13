@@ -89,8 +89,32 @@ fn narrow_search() -> bool {
     crate::perf_flags::env_bool(&ON, "LARP_TEXHEAP_FAST_SEARCH", "placed textures' heap search narrowed")
 }
 
+/// `larp_d3d12ma_create`'s flag: the pools' heaps that become empty are kept.
+const KEEP_EMPTY: u32 = 4;
+
+/// `LARP_KEEP_TEXTURE_HEAPS=1|0` (default on with an Intel host): the texture pools' heaps that
+/// become empty are kept for the next textures, never given back to the system. On an Arc B390
+/// (Core Ultra X9 388H) the title's mesh draws took GPU page faults in no allocation of D3D12's,
+/// each in the last 4 KiB page of a 64 KiB block (`0x8000'0xxx'f000`: where a 64 KiB tile keeps a
+/// texture's smallest levels), 15 s to 12 min into play, in a different program each run, with the
+/// arguments clamped and the command allocators' resets held back (2026-12-13, eight runs). A host
+/// that keeps a freed heap's pages mapped for a while reads stale texels there; this one unmaps
+/// them. Costs the pools' most memory for the run.
+fn keep_heaps() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_KEEP_TEXTURE_HEAPS").ok().as_deref().map(str::trim) {
+            Some("1" | "on") => true,
+            Some("0" | "off") => false,
+            _ => crate::rt::host_vendor() == 0x8086,
+        };
+        tracing::info!(on, "placed textures: heaps that become empty are kept, never given back (LARP_KEEP_TEXTURE_HEAPS)");
+        on
+    })
+}
+
 fn allocator_flags() -> u32 {
-    u32::from(info_cache()) * INFO_CACHE | u32::from(narrow_search()) * NARROW_SEARCH
+    u32::from(info_cache()) * INFO_CACHE | u32::from(narrow_search()) * NARROW_SEARCH | u32::from(keep_heaps()) * KEEP_EMPTY
 }
 
 // Larger blocks amortize driver heap creation, but each size pool can

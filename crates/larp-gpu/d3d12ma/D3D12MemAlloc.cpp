@@ -4847,6 +4847,12 @@ void BlockMetadata_TLSF::GetAllocationInfo(AllocHandle allocHandle, VIRTUAL_ALLO
 // the allocation (`larp_d3d12ma_create`, LARP_TEXHEAP_FAST_SEARCH); false: every list, as released.
 std::atomic<bool> g_LarpTlsfNarrowSearch{true};
 
+// larp: heaps of the pools that become empty are kept for the pools' next allocations and never
+// given back to the system (`larp_d3d12ma_create`, LARP_KEEP_TEXTURE_HEAPS; on with an Intel host):
+// a read of a texture after its heap went back is then a read of memory that stays the heap's,
+// as on the hosts that keep a freed heap's pages for a while, not a GPU page fault.
+std::atomic<bool> g_LarpKeepEmptyBlocks{false};
+
 bool BlockMetadata_TLSF::CreateAllocationRequest(
     UINT64 allocSize,
     UINT64 allocAlignment,
@@ -8734,8 +8740,15 @@ void BlockVector::Free(Allocation* hAllocation)
         D3D12MA_HEAVY_ASSERT(pBlock->Validate());
 
         const size_t blockCount = m_Blocks.size();
+        // larp: with the empty heaps kept, none is deleted here (`g_LarpKeepEmptyBlocks`).
+        const bool keepEmpty = g_LarpKeepEmptyBlocks.load(std::memory_order_relaxed);
+        if (keepEmpty)
+        {
+            if (pBlock->m_pMetadata->IsEmpty())
+                m_HasEmptyBlock = true;
+        }
         // pBlock became empty after this deallocation.
-        if (pBlock->m_pMetadata->IsEmpty())
+        else if (pBlock->m_pMetadata->IsEmpty())
         {
             // Already has empty Allocation. We don't want to have two, so delete this one.
             if ((m_HasEmptyBlock || budgetExceeded) &&

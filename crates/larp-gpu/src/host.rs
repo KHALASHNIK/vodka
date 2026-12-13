@@ -1065,11 +1065,31 @@ pub(crate) fn shown_after_let_go(texture: &ID3D12Resource, slot: u32, by: &str) 
     }
 }
 
+/// `LARP_RETIRE_LAG=N` (default 32 with an Intel host, else 0): [`retire`] keeps an object
+/// until N submissions past those running now have finished as well, as the sweep's objects
+/// wait (`sweepfree`, `LARP_BURY_LAG`). A list recorded before the retirement and sent after it
+/// (lists are translated on threads of ours and sent late) then finds what it names still
+/// there. The Arc B390 unmaps what is freed at once and takes a page fault where another host
+/// reads stale memory (`crate::texheap::keep_heaps`).
+fn retire_lag() -> u64 {
+    static LAG: OnceLock<u64> = OnceLock::new();
+    *LAG.get_or_init(|| {
+        let lag = std::env::var("LARP_RETIRE_LAG")
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(if crate::rt::host_vendor() == 0x8086 { 32 } else { 0 });
+        if lag > 0 {
+            tracing::info!(lag, "retired host objects: let go only after this many more submissions have finished (LARP_RETIRE_LAG)");
+        }
+        lag
+    })
+}
+
 /// Drops `object` once every submission running now has finished: at once
-/// if none is.
+/// if none is ([`retire_lag`] submissions later where one is set).
 pub(crate) fn retire<T: 'static>(object: T) {
     let Some(object) = sweepfree::capture(object) else { return };
-    let started = started();
+    let started = started().saturating_add(retire_lag());
     if started > finished() {
         let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
         // The last flight can finish between the first check and the lock.
@@ -18442,6 +18462,28 @@ fn probe_addresses(device: &ID3D12Device) {
     let card = committed(D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
     let upload = committed(D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     let card_heap = placed(D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() });
+    // A heap that may also hold textures (resource heap tier 2): where the driver puts heaps that hold textures.
+    let any_heap = {
+        let heap_desc = D3D12_HEAP_DESC {
+            SizeInBytes: 1 << 20,
+            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Alignment: 0,
+            Flags: D3D12_HEAP_FLAG_ALLOW_ALL_BUFFERS_AND_TEXTURES,
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: plain creation into our out pointer.
+        match unsafe { device.CreateHeap(&heap_desc, &mut heap) }.ok().and(heap) {
+            Some(heap) => {
+                let mut made: Option<ID3D12Resource> = None;
+                // SAFETY: a buffer at the start of our live heap.
+                let ok = unsafe {
+                    device.CreatePlacedResource(&heap, 0, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made)
+                };
+                address(ok.ok().and(made))
+            }
+            None => "none".to_owned(),
+        }
+    };
     let mapped_heap = placed(D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_CUSTOM,
         CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
@@ -18452,6 +18494,7 @@ fn probe_addresses(device: &ID3D12Device) {
         card,
         upload,
         card_heap,
+        any_heap,
         mapped_heap,
         "host GPU addresses (diagnostics): where the driver puts a buffer of each kind of memory the layer makes"
     );
