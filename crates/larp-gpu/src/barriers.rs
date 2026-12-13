@@ -1088,13 +1088,8 @@ impl Read {
             return;
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
-        let [before, mut after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
-        // The title's "nothing after" on a texture it then uses in the same submission
-        // ([`sync_after_texture`]): the entry waits for everything after it instead.
-        if after.2 == SYNC_NONE && after.0 != LAYOUT_UNDEFINED && sync_after_texture() {
-            after = (after.0, ACCESS_COMMON, SYNC_ALL);
-            TEXTURE_SYNC_AFTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
+        // (An entry with SyncAfter NONE is widened where it is recorded: [`widen_sync_after`].)
+        let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
         let resource = copy.texture.as_raw();
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,
@@ -1465,9 +1460,50 @@ fn sanitize_compute_texture(b: &Texture) -> Texture {
     Texture { sync: [sb, sa], access: [ab, aa], layout: [lb, la], ..*b }
 }
 
+/// [`sync_after_texture`] for every texture barrier the layer records, the title's and its own:
+/// an entry with SyncAfter NONE (no access after it in the same submission, which the title and
+/// the layer's brackets around copies break) is passed waiting for everything after it, with
+/// access COMMON. One into UNDEFINED (contents no longer needed) keeps its layout before
+/// instead, so that a use after it, with no barrier between, finds the texture in a layout
+/// (debug layer error 1417 on 66x66 to 256x64 unordered textures and the depth texture, with
+/// the title's entries already widened, Arc B390, 2026-12-13). An entry from and into
+/// UNDEFINED is left as it is. `None`: none needed it.
+fn widen_sync_after(textures: &[Texture]) -> Option<Vec<Texture>> {
+    if !textures.iter().any(|t| t.sync[1] == SYNC_NONE) || !sync_after_texture() {
+        return None;
+    }
+    let mut changed = 0u64;
+    let out = textures
+        .iter()
+        .map(|t| {
+            if t.sync[1] != SYNC_NONE {
+                return *t;
+            }
+            // Kept in its layout before, a texture is no longer discarded (flag 1).
+            let (layout_after, flags) = match (t.layout[0], t.layout[1]) {
+                (LAYOUT_UNDEFINED, LAYOUT_UNDEFINED) => return *t,
+                (before, LAYOUT_UNDEFINED) => (before, t.flags & !1),
+                (_, after) => (after, t.flags),
+            };
+            changed += 1;
+            Texture {
+                sync: [t.sync[0], SYNC_ALL],
+                access: [t.access[0], ACCESS_COMMON],
+                layout: [t.layout[0], layout_after],
+                flags,
+                ..*t
+            }
+        })
+        .collect();
+    TEXTURE_SYNC_AFTER.fetch_add(changed, std::sync::atomic::Ordering::Relaxed);
+    Some(out)
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
+    let widened = widen_sync_after(textures);
+    let textures: &[Texture] = widened.as_deref().unwrap_or(textures);
     let on_compute = crate::queues::async_compute()
         && unsafe { list7.GetType() }
             == windows::Win32::Graphics::Direct3D12::D3D12_COMMAND_LIST_TYPE_COMPUTE;
