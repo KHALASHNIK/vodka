@@ -274,6 +274,31 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
     (layout, access, sync)
 }
 
+/// `LARP_TEXTURE_SYNC_AFTER=1|0` (default on with an Intel host): a title texture barrier with
+/// SyncAfter NONE (and NO_ACCESS) into a layout other than UNDEFINED is passed with SyncAfter ALL
+/// and AccessAfter COMMON. The title follows such a barrier with uses of the texture in the same
+/// submission, which the specification forbids ("cannot be accessed after a previous barrier
+/// specifies D3D12_BARRIER_SYNC_NONE as SyncAfter in the same ExecuteCommandLists scope", debug
+/// layer, error 1417: the 3840x2400 D32S8 depth texture, subresources 0 and 1, Arc B390,
+/// 2026-12-13). A driver may then leave the layout change unfinished, or run it, at the use. The
+/// console's runtime evidently takes it. On the Arc B390 the GPU took page faults in the driver's
+/// own memory during the draws after such barriers. ALL waits for more, never for less.
+fn sync_after_texture() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_TEXTURE_SYNC_AFTER").ok().as_deref().map(str::trim) {
+            Some("1" | "on") => true,
+            Some("0" | "off") => false,
+            _ => crate::rt::host_vendor() == 0x8086,
+        };
+        tracing::info!(on, "texture barriers: the title's SyncAfter NONE into a layout passed as SyncAfter ALL (LARP_TEXTURE_SYNC_AFTER)");
+        on
+    })
+}
+
+/// Texture barrier entries [`sync_after_texture`] passed with SyncAfter ALL.
+pub(crate) static TEXTURE_SYNC_AFTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The layout a title texture's host texture is made in for the layout the
 /// title creates it with ([`side`]'s; a texture the title creates in no
 /// layout, a member of its alias pool, in the common one: the first
@@ -1063,7 +1088,13 @@ impl Read {
             return;
         }
         let depth_unordered = crate::resource::depth_and_unordered(resource);
-        let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
+        let [before, mut after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
+        // The title's "nothing after" on a texture it then uses in the same submission
+        // ([`sync_after_texture`]): the entry waits for everything after it instead.
+        if after.2 == SYNC_NONE && after.0 != LAYOUT_UNDEFINED && sync_after_texture() {
+            after = (after.0, ACCESS_COMMON, SYNC_ALL);
+            TEXTURE_SYNC_AFTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         let resource = copy.texture.as_raw();
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,

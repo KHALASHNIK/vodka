@@ -105,6 +105,14 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_STACKS_AT_KILL",
     "LARP_TITLE_WATCHDOG",
     "LARP_SUBMIT_AHEAD",
+    // The debug layer changes no shader and no pipeline (GPU-based validation, LARP_D3D12_GBV, does).
+    "LARP_D3D12_DEBUG",
+    // Barriers, allocators, heaps and retirement on Intel: what runs, not what a blob is made of.
+    "LARP_TEXTURE_SYNC_AFTER",
+    "LARP_ALLOCATOR_GRACE",
+    "LARP_KEEP_TEXTURE_HEAPS",
+    "LARP_RETIRE_LAG",
+    "LARP_CLAMP_MESH",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",
