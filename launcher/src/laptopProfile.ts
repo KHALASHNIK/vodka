@@ -79,13 +79,15 @@ export function laptopProfile(input: ProfileInput): LaptopProfile {
     const textures = ramGb >= FULL_TEXTURES_RAM_GB ? 'full' : '1 level down'
     launch.console = 'series-s'
     launch.resolution = resolution
-    launch.rt = 'hardware'
+    // Hardware ray tracing hangs the Arc B390 at the world's first frames in VODKA 0.7.0 (DRED: a compute
+    // dispatch that never ends, no page fault), with or without LARP_DROP_UNBUILT_RT.
+    launch.rt = 'off'
     // Async compute's second queue and its cross-queue waits are tuned on
     // NVIDIA; on an iGPU they buy little and are the riskiest path of a new
     // driver. The MFG-Unlocker is an NVIDIA Streamline tool.
     launch.asyncCompute = false
     launch.useMfgUnlocker = false
-    notes.push('Series S detail, ray tracing on, full draw distance and crowds')
+    notes.push('Series S detail, full draw distance and crowds; ray tracing off (it hangs this GPU, so rooms are darker)')
     notes.push(resolution === 'default' ? 'Output 1080p' : `Output ${resolution.replace('x', '×')} to fill the 16:10 screen`)
     notes.push('FSR Quality (two thirds of the output size) with light RCAS sharpening and matched texture sharpness; Ultra Performance renders a third of it and looks blurry')
     notes.push('A steady 30 fps; frame generation off (FSR frame generation crashed on a 32 GB Core Ultra X9 laptop)')
@@ -113,6 +115,10 @@ export function laptopProfile(input: ProfileInput): LaptopProfile {
         // A laptop panel at SDR brightness (this one: about 170 nits) shows
         // HDR10 dimmer and flatter than SDR.
         hdr: 'off',
+        // Each smears the picture at 12 to 20 fps and costs GPU time.
+        depth_of_field: 'off',
+        motion_blur: 'off',
+        heat_haze: 'off',
       },
       launch,
       notes,

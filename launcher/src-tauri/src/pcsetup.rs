@@ -406,7 +406,7 @@ fn check_gpu(facts: &Facts) -> Check {
                     // The Arc B390's resets at the world's first frames were ray-tracing programs over structures
                     // nothing had built (LARP_DROP_UNBUILT_RT now drops them on Intel); Ultra Performance renders a
                     // third of the output width and looks blurry on a 1200p panel.
-                    "Use FSR or XeSS at Quality or Balanced with Series S; Ultra Performance looks blurry. Frame generation off."
+                    "Use FSR at Performance on battery or Quality plugged in, Series S, ray tracing off (it hangs this GPU), frame generation off."
                 } else {
                     "Use Intel XeSS for upscaling and frame generation (2× to 4× on Arc)."
                 }

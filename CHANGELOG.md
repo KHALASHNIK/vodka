@@ -4,6 +4,13 @@
 
 > **Modified, unofficial build of VODKA 0.7.0.** The Intel Core Ultra changes below were first made on 0.6.3 and were carried onto skuza's 0.7.0 release on 2026-12-13. Not released by skuza.
 
+### Arc B390 fixes from test runs (2026-12-13)
+- **Whole buffers on Intel** (`LARP_WINE_NO_SPARSE` defaults to on for vendor `0x8086`): the title's indirect mesh draws faulted (DRED page faults at `0x8000'0xxx'x000`, in no allocation) in the first cutscene of every run, in a different mesh program each time (`9f1f95875944d82a`, `94d3b7adff156e18`). With streamed geometry and ray tracing's memory made whole, the cutscene and the gameplay after it ran for 8+ minutes. This costs about 1 GB of memory at once. `LARP_WINE_NO_SPARSE=0` keeps reserved buffers.
+- **Ray tracing off in the laptop profile:** with `LARP_RT=hardware`, the GPU hung at the world's first frames (a compute dispatch with no page fault), with or without `LARP_DROP_UNBUILT_RT`. Rooms are darker without it.
+- Laptop profile: depth of field, motion blur and heat haze off. Each smeared the picture at 12–20 fps.
+- Measured on battery (GPU time a frame, `LARP_CARD_TIMES`): 86.5 ms at 1280x800 without replacements; 67.5 ms with the shader replacements back on; 45–50 ms at 960x608 in the same cutscene; about 77 ms in gameplay at 960x608 with full DRED and timing on.
+- `VODKA-CoreUltra.exe` 2.8: the picture follows the power source at each start (`[Tuning] BatteryMode=performance`, `PluggedMode=quality`, sharpening 0.5 / 0.3, written into `settings.ini`, because the launcher removes the settings' variables). `LeanEffects=1` turns off depth of field, motion blur and heat haze. `LARP_WINE_NO_SPARSE=1` is set on hybrid laptop chips. `[Tuning] Env=` passes extra `LARP_` switches for test runs. The battery prompt is gone.
+
 ### Carried onto 0.7.0
 - 0.7.0 has its own guard for dispatches over unbuilt ray-tracing structures (`LARP_DROP_UNBUILT_RT`), on for Radeon only. This build keeps that guard and turns it on for Intel (vendor `0x8086`) too. `LARP_RT_UNBUILT=skip|run` still works. The adapter's vendor now comes from 0.7.0's adapter selection.
 - The launcher keeps 0.7.0's Shader preparation and GPU crash details settings beside Texture Sharpness and CPU Core Placement. The new option labels (Matched, Strong, P-cores only, Windows decides) are translated into the 12 languages, as 0.7.0's localization test asks. PC Setup keeps 0.7.0's Radeon line beside the Intel Arc advice.

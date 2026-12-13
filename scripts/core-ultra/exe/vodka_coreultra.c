@@ -146,6 +146,7 @@ IMPORT HANDLE WINAPI FindFirstFileW(const wchar_t *, WIN32_FIND_DATAW *);
 IMPORT BOOL WINAPI FindNextFileW(HANDLE, WIN32_FIND_DATAW *);
 IMPORT BOOL WINAPI FindClose(HANDLE);
 IMPORT DWORD WINAPI GetEnvironmentVariableW(const wchar_t *, wchar_t *, DWORD);
+IMPORT unsigned WINAPI GetPrivateProfileIntW(const wchar_t *, const wchar_t *, int, const wchar_t *);
 IMPORT DWORD WINAPI GetPrivateProfileStringW(const wchar_t *, const wchar_t *, const wchar_t *, wchar_t *, DWORD,
                                              const wchar_t *);
 IMPORT BOOL WINAPI WritePrivateProfileStringW(const wchar_t *, const wchar_t *, const wchar_t *, const wchar_t *);
@@ -784,6 +785,56 @@ static void undo_gpu_timeout(void) {
         MessageBoxW(0, L"Nothing was changed.", TITLE, MB_OK | MB_ICONWARNING);
 }
 
+/* --- battery or charger ------------------------------------------------------------------- */
+
+/* Decided at each start. This laptop is played on battery (its graphics misbehave when it is plugged in at
+   100 %), where Windows holds the Arc B390 far below its plugged-in clocks: there the game renders at half the
+   output's width and height (upscaler_mode = performance: 960x600 for 1920x1200) with stronger sharpening; on the
+   charger at two thirds (quality: 1280x800). VODKA reads these from settings.ini only (the launcher removes the
+   setting's variables), so they are written into [picture] of every settings.ini under
+   %APPDATA%\app.skuza.vodka\data\*\. [Tuning] BatteryMode / PluggedMode (an upscaler_mode choice, or "game" to
+   leave the file alone) and BatterySharpening / PluggedSharpening (off, 0.1 ... 1) change them. */
+static void power_picture(void) {
+    static wchar_t base[PATH_CHARS], pattern[PATH_CHARS], path[PATH_CHARS], mode[24], sharp[8];
+    static WIN32_FIND_DATAW dir, file;
+    HANDLE dirs, one;
+    DWORD got;
+    int battery = on_battery();
+    int lean = GetPrivateProfileIntW(L"Tuning", L"LeanEffects", 1, ini_path) != 0;
+    GetPrivateProfileStringW(L"Tuning", battery ? L"BatteryMode" : L"PluggedMode", battery ? L"performance" : L"quality",
+                             mode, 24, ini_path);
+    GetPrivateProfileStringW(L"Tuning", battery ? L"BatterySharpening" : L"PluggedSharpening", battery ? L"0.5" : L"0.3",
+                             sharp, 8, ini_path);
+    WritePrivateProfileStringW(L"State", L"Power", battery ? L"battery" : L"charger", ini_path);
+    got = GetEnvironmentVariableW(L"APPDATA", base, PATH_CHARS - 64);
+    if (!got || got >= PATH_CHARS - 64) return;
+    wcat(base, PATH_CHARS, L"\\app.skuza.vodka\\data\\");
+    wset(pattern, PATH_CHARS, base);
+    wcat(pattern, PATH_CHARS, L"*");
+    dirs = FindFirstFileW(pattern, &dir);
+    if (dirs == INVALID_HANDLE) return;
+    do {
+        if (!(dir.dwFileAttributes & ATTR_DIRECTORY) || dir.cFileName[0] == L'.') continue;
+        wset(path, PATH_CHARS, base);
+        wcat(path, PATH_CHARS, dir.cFileName);
+        wcat(path, PATH_CHARS, L"\\settings.ini");
+        one = FindFirstFileW(path, &file);
+        if (one == INVALID_HANDLE) continue;
+        FindClose(one);
+        if (mode[0] && !wsame_nocase(mode, L"game")) WritePrivateProfileStringW(L"picture", L"upscaler_mode", mode, path);
+        if (sharp[0] && !wsame_nocase(sharp, L"game"))
+            WritePrivateProfileStringW(L"picture", L"upscaler_sharpening", sharp, path);
+        /* [Tuning] LeanEffects=1 (the default): depth of field, motion blur and heat haze off. At 12 to 20 frames a
+           second they smear the picture, and each costs GPU time. 0 leaves the file's own values. */
+        if (lean) {
+            WritePrivateProfileStringW(L"picture", L"depth_of_field", L"off", path);
+            WritePrivateProfileStringW(L"picture", L"motion_blur", L"off", path);
+            WritePrivateProfileStringW(L"picture", L"heat_haze", L"off", path);
+        }
+    } while (FindNextFileW(dirs, &dir));
+    FindClose(dirs);
+}
+
 /* --- GPU resets in VODKA's crash log ------------------------------------------------------- */
 
 /* The newest crashes.log under %APPDATA%\app.skuza.vodka\data\*\ (or under LARP_DATA_DIR);
@@ -1180,12 +1231,42 @@ static void start_launcher(const Kinds *k) {
            Arc B390 the GPU stopped inside Primary_GatherVBuffer_WithFar's span, as on Radeon. */
         if (!GetEnvironmentVariableW(L"LARP_DROP_UNBUILT_RT", value, 16))
             SetEnvironmentVariableW(L"LARP_DROP_UNBUILT_RT", L"1");
+        /* Whole buffers in place of tiled (reserved) ones for streamed geometry and ray tracing's memory. On the Arc
+           B390 the game's indirect mesh draws faulted at GPU addresses 0x8000'0xxx'x000 in no allocation, a different
+           mesh program each time (9f1f95875944d82a, then 94d3b7adff156e18), in the first cutscene of a run; with
+           whole buffers the same cutscene played through (2026-12-13). Costs about 1 GB of memory at once. */
+        if (!GetEnvironmentVariableW(L"LARP_WINE_NO_SPARSE", value, 16))
+            SetEnvironmentVariableW(L"LARP_WINE_NO_SPARSE", L"1");
     }
     /* Diagnose=1: hardware breadcrumbs and page faults (LARP_D3D12_DRED=hw). Diagnose=2: also the program of each
        draw and dispatch, so the report names the one the GPU stopped in (LARP_D3D12_DRED=1, slower). */
     {
         u64 diagnose = ini_u64(L"State", L"Diagnose");
         if (diagnose) SetEnvironmentVariableW(L"LARP_D3D12_DRED", diagnose >= 2 ? L"1" : L"hw");
+    }
+    power_picture();
+    /* [Tuning] Env=LARP_A=1;LARP_B=x: extra VODKA switches for a test run (LARP_CARD_TIMES=1 sums the GPU's time by
+       program). Only names that start with LARP_ are set; the launcher still decides its own keys. */
+    {
+        static wchar_t extra[1024];
+        DWORD n = GetPrivateProfileStringW(L"Tuning", L"Env", L"", extra, 1024, ini_path);
+        wchar_t *p = extra;
+        while (n && *p) {
+            wchar_t *end = p, *eq, saved;
+            while (*end && *end != L';') end++;
+            saved = *end;
+            *end = 0;
+            while (*p == L' ') p++;
+            eq = p;
+            while (*eq && *eq != L'=') eq++;
+            if (*eq == L'=' && eq - p > 5 && p[0] == L'L' && p[1] == L'A' && p[2] == L'R' && p[3] == L'P' && p[4] == L'_') {
+                *eq = 0;
+                SetEnvironmentVariableW(p, eq + 1);
+                *eq = L'=';
+            }
+            if (!saved) break;
+            p = end + 1;
+        }
     }
     wset(command, TEXT_CHARS, L"\"");
     wcat(command, TEXT_CHARS, launcher_path);
@@ -1329,11 +1410,6 @@ void WINAPI start(void) {
     if (running(L"vodka-launcher.exe") || running(L"vodka.exe"))
         fail(L"VODKA is already running. Close the launcher and the game, then start VODKA-CoreUltra.exe again, "
              L"so the tuning applies.");
-    if (on_battery() &&
-        MessageBoxW(0, L"The laptop is on battery: Windows holds the processor and GPU far below their plugged-in "
-                       L"clocks, and the game will run much slower.\n\nStart anyway?",
-                    TITLE, MB_YESNO | MB_ICONWARNING) != IDYES)
-        ExitProcess(0);
     {
         int can_profile = exists(script_path) && exists(powershell_path);
         int restart = 0, offered = 0;

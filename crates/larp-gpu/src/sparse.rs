@@ -216,8 +216,11 @@ fn tier(device: &ID3D12Device) -> i32 {
     let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
     // NVIDIA's driver can exhaust GPU address mappings under vkd3d
     // (PR #204). Leave Radeon and native Windows on their existing path.
+    // On Intel (Arc B390, Core Ultra X9 388H) the title's indirect mesh draws faulted at GPU addresses
+    // 0x8000'0xxx'x000 that lie in no allocation, a different mesh program each run, in the first cutscene;
+    // with whole buffers the cutscene played through (2026-12-13). `LARP_WINE_NO_SPARSE=0` keeps reserved ones.
     let whole = std::env::var("LARP_WINE_NO_SPARSE").map_or_else(
-        |_| crate::host::on_wine() && larp_shader::emit::host_nvidia(),
+        |_| (crate::host::on_wine() && larp_shader::emit::host_nvidia()) || crate::rt::host_vendor() == 0x8086,
         |v| v.trim() != "0",
     );
     if whole && tier >= D3D12_TILED_RESOURCES_TIER_1.0 {

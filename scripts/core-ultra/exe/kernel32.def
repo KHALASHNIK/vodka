@@ -17,6 +17,7 @@ EXPORTS
     GetLastError
     GetLogicalProcessorInformationEx
     GetModuleFileNameW
+    GetPrivateProfileIntW
     GetPrivateProfileStringW
     GetSystemDirectoryW
     GetSystemPowerStatus

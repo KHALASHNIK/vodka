@@ -1449,6 +1449,11 @@ pub(crate) fn set_host_vendor(vendor: u32) {
     HOST_VENDOR.store(vendor, Ordering::Relaxed);
 }
 
+/// The host adapter's vendor as [`set_host_vendor`] noted it (0 before the device is made).
+pub(crate) fn host_vendor() -> u32 {
+    HOST_VENDOR.load(Ordering::Relaxed)
+}
+
 /// Whether dispatches over structures nothing has built are dropped: a trace of a top level
 /// still waiting for its first build, and a walk of the console's structures, which nothing
 /// builds ([`walks_unbuilt`]). GPUs whose lanes run in step (Radeon, Intel Arc) can hang in
