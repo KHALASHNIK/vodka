@@ -901,6 +901,41 @@ pub(crate) fn is_skipped(this: This) -> bool {
     !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
 }
 
+/// Says once for each pipeline, in any build, why a draw or dispatch of `this` did not run on
+/// the host: a skipped shader, a pipeline that failed to be made (and which of its programs
+/// did not translate), the structure builder's, or a pipeline that exists (another reason in
+/// the caller). A pipeline still being made is not said. On an Arc B390 every frame of the
+/// world dropped one draw or dispatch "without a host pipeline" while indirect mesh draws
+/// faulted at addresses in no allocation; release builds did not say which (`note_drop` is
+/// diagnostics only).
+pub(crate) fn say_drop(this: This) {
+    if this.is_null() {
+        return;
+    }
+    let p = pipeline(this);
+    let why = skipped_shader(&p.shaders)
+        .map(|hash| format!("skipped shader {hash}"))
+        .or_else(|| make::missing(&p.host))
+        .unwrap_or_else(|| {
+            if p.builder { "the structure builder's".to_owned() } else { "its host pipeline exists (another reason)".to_owned() }
+        });
+    if why == "being made" {
+        return;
+    }
+    let key: String = p.shaders.iter().map(|s| format!("{} {}", s.stage, s.hash)).collect::<Vec<_>>().join(", ");
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if said.len() < 256 && !said.contains(&key) {
+        said.push(key.clone());
+        tracing::warn!(
+            pipeline = %key,
+            why = %why,
+            cull = p.shaders.iter().any(|s| s.cull),
+            "a draw or dispatch did not run on the host (said once per pipeline)"
+        );
+    }
+}
+
 /// Counts a draw or dispatch of `this` intentionally skipped or dropped
 /// for want of a host pipeline (diagnostics).
 #[cfg(feature = "diagnostics")]

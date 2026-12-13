@@ -1237,6 +1237,17 @@ static void start_launcher(const Kinds *k) {
            whole buffers the same cutscene played through (2026-12-13). Costs about 1 GB of memory at once. */
         if (!GetEnvironmentVariableW(L"LARP_WINE_NO_SPARSE", value, 16))
             SetEnvironmentVariableW(L"LARP_WINE_NO_SPARSE", L"1");
+        /* Two of the translator's forms for AMD's driver, on for Intel's too (VODKA turns them on for AMD only):
+           LARP_HEAP_FIRST_LANE reads a pixel program's uniform descriptor index from the first lane before its
+           clamp (AMD's compiler otherwise made an address outside the view heap and lost the device), and
+           LARP_COHERENT_VIEWS makes the views of a compute program that hands data between its threads over
+           group barriers globally coherent. The Arc B390 lost the device in indirect mesh draws at addresses in
+           no allocation. Both forms are the same work done more strictly. Changing either re-translates
+           shaders once. */
+        if (!GetEnvironmentVariableW(L"LARP_HEAP_FIRST_LANE", value, 16))
+            SetEnvironmentVariableW(L"LARP_HEAP_FIRST_LANE", L"1");
+        if (!GetEnvironmentVariableW(L"LARP_COHERENT_VIEWS", value, 16))
+            SetEnvironmentVariableW(L"LARP_COHERENT_VIEWS", L"1");
     }
     /* Diagnose=1: hardware breadcrumbs and page faults (LARP_D3D12_DRED=hw). Diagnose=2: also the program of each
        draw and dispatch, so the report names the one the GPU stopped in (LARP_D3D12_DRED=1, slower). */
