@@ -1386,7 +1386,8 @@ static int after_crash(u64 logged, int kind, int profile_ready) {
         wset(text, TEXT_CHARS,
              L"The last run ended with a GPU reset at the steadiest level (2), with the GPU timeout raised.\n\n"
              L"That points at a fault in the GPU driver or in VODKA itself rather than at load: update the Intel "
-             L"graphics driver (Intel Graphics Software, or intel.com/arc), and update VODKA from its launcher. "
+             L"graphics driver (Intel Graphics Software, or intel.com/arc). Do not use the launcher's Update button: "
+             L"it replaces this Core Ultra build with the plain one. "
              L"This run records where the GPU stopped (DRED) in:\n");
         wcat(text, TEXT_CHARS, crash_log);
         MessageBoxW(0, text, TITLE, MB_OK | MB_ICONINFORMATION);
