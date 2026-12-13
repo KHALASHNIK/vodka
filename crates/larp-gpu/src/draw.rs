@@ -8038,6 +8038,8 @@ impl State {
         let exempt = hash.and_then(crate::indirect::bounded);
         let parts = based
             .filter(|_| exempt.is_none() && has_host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
+        // The clamped records' own count (`crate::indirect::bound_mesh`): the scratch and its offset.
+        let mut own_count: Option<(ID3D12Resource, u64)> = None;
         let (clamped, at, exec_kind, exec_stride) = {
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
@@ -8108,6 +8110,18 @@ impl State {
                         LOGGED.call_once(|| tracing::info!("RT lighting dispatch guard recorded (LARP_GUARD_RT_DISPATCH=1)"));
                         (Some(b), o, kind, stride)
                     })
+            } else if kind == MESH && max != 0 && crate::indirect::mesh_clamp_enabled() {
+                // Intel: clamped records and a count of their own (`crate::indirect::mesh_clamp_enabled`);
+                // as the title made them if the clamp does not fit.
+                let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+                match crate::indirect::bound_mesh(list, (&args.buffer, offset), stride, max, count_arg) {
+                    Some((b, o, count_at)) => {
+                        ran_compute = true;
+                        own_count = Some((b.clone(), count_at));
+                        Some((Some(b), o, kind, stride))
+                    }
+                    None => Some((None, offset, kind, stride)),
+                }
             } else {
                 Some((None, offset, kind, stride))
             };
@@ -8209,14 +8223,17 @@ impl State {
             self.sent.forget(true, param);
         } else {
             unsafe {
-                list.list.ExecuteIndirect(
-                    signature,
-                    max,
-                    bounded,
-                    at,
-                    counter.as_ref().map(|(s, _)| &s.buffer),
-                    counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
-                )
+                match &own_count {
+                    Some((buffer, count_at)) => list.list.ExecuteIndirect(signature, max, bounded, at, buffer, *count_at),
+                    None => list.list.ExecuteIndirect(
+                        signature,
+                        max,
+                        bounded,
+                        at,
+                        counter.as_ref().map(|(s, _)| &s.buffer),
+                        counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
+                    ),
+                }
             }
         }
         #[cfg(feature = "diagnostics")]

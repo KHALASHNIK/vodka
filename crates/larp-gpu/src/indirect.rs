@@ -68,7 +68,8 @@ cbuffer Record : register(b0) {
     // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
     // the check below. Bit 4: zero-GS TOPO(19) DRAW expansion (3 -> 6
     // vertices/rect). Bit 5: zero-GS TOPO(19) DRAW_INDEXED -> packed
-    // 16-byte DRAW expansion. Bit 6: FinalGather diagnostics.
+    // 16-byte DRAW expansion. Bit 6: FinalGather diagnostics. Bit 7: the
+    // records' own count after them.
     uint has_count;
     // (In the check: the program's tag.)
     uint count_offset;
@@ -151,6 +152,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
     bool split = (has_count & 4u) != 0;
     if ((has_count & 1u) != 0) {
         eff_count = min(eff_count, count_buf[count_offset / 4u]);
+    }
+    // Bit 7: the records' own count, min(records, the title's count), in the dword after the
+    // last record, for the execution to read in place of the title's count (`bound_mesh`).
+    if ((has_count & 128u) != 0 && id.x == 0) {
+        dst_args[records * (stride / 4u)] = eff_count;
     }
     // Threads past the records take part in the group's charge (cost 0)
     // and store nothing.
@@ -759,6 +765,48 @@ pub(crate) fn bound_guarded(
     let (c, budget) = (clamp()?, list.budget()?);
     let (dst, at) = list.indirect_slot(bytes)?;
     clamp_into_at(list, c, (&dst, at), budget, src, count, spec, 0).then_some((dst, at))
+}
+
+/// Bit 7 of the clamp's `has_count`: the records' own count after the last record.
+const OWN_COUNT: u32 = 128;
+
+/// Whether indirect mesh executions run from clamped records with a count of their own
+/// (`LARP_CLAMP_MESH=1|0`; on by default on Intel). On an Arc B390 (Core Ultra X9 388H) the
+/// title's indirect mesh draws, executed as the title made them (only split dispatches, guarded
+/// lighting dispatches and rectangles go through the clamp since upstream dropped it for the
+/// rest), faulted at GPU addresses `0x8000'0xxx'x000` in no allocation, in a different mesh
+/// program each run, at 30 s to 12 min into play (DRED, 2026-12-13): whole buffers, declared
+/// mesh maxima, and the AMD translator forms did not stop it. A mesh record of more than
+/// [`PART`] groups (a slot nothing wrote) runs empty, every record charges the list's budget,
+/// and the driver reads `min(max, count)` that the clamp wrote, never the title's count.
+pub(crate) fn mesh_clamp_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = match std::env::var("LARP_CLAMP_MESH").ok().as_deref().map(str::trim) {
+            Some("1" | "on") => true,
+            Some("0" | "off") => false,
+            _ => crate::rt::host_vendor() == 0x8086,
+        };
+        tracing::info!(on, "indirect mesh executions: clamped records and their own count (LARP_CLAMP_MESH)");
+        on
+    })
+}
+
+/// [`bound_guarded`] for an indirect mesh execution of `records` records of `stride` bytes:
+/// the clamped records in list-owned scratch, followed by their count. Returns the scratch,
+/// the records' offset in it and the count's.
+pub(crate) fn bound_mesh(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+    stride: u32,
+    records: u32,
+    count: Option<(&ID3D12Resource, u64)>,
+) -> Option<(ID3D12Resource, u64, u64)> {
+    let spec = (10, stride, records);
+    let bytes = validate_layout(spec, src.1, count.map(|(_, off)| off))?;
+    let (c, budget) = (clamp()?, list.budget()?);
+    let (dst, at) = list.indirect_slot(bytes.checked_add(4)?)?;
+    clamp_into_at(list, c, (&dst, at), budget, src, count, spec, OWN_COUNT).then_some((dst, at, at + bytes))
 }
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
