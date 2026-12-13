@@ -1761,6 +1761,28 @@ fn hitch_threshold_us() -> u64 {
     })
 }
 
+/// How many of the process's processors are off the host's low-power
+/// island (`larp-hle`'s placement: every processor less a hybrid laptop
+/// chip's LP E-cores, which share no L3 with the others); 0 where it said
+/// nothing (a host without such an island).
+static MAIN_PROCESSORS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Sets [`main_processors`]: called once, before any title code runs.
+pub fn set_main_processors(count: usize) {
+    MAIN_PROCESSORS.store(count, Ordering::Relaxed);
+    tracing::info!(count, "host cores: the layer's frame workers are sized by the processors off the low-power island");
+}
+
+/// The processors the layer's pools of frame workers are sized by: those
+/// off a low-power island where the host has one (on a Core Ultra X9 388H,
+/// its 12 P- and E-cores, not its 16), else all the host's.
+pub(crate) fn main_processors() -> usize {
+    match MAIN_PROCESSORS.load(Ordering::Relaxed) {
+        0 => std::thread::available_parallelism().map_or(8, |n| n.get()),
+        count => count,
+    }
+}
+
 /// Called first by each of the layer's frame threads: the relay, its
 /// helper and the lander, the memory value watcher, the shadow refresh
 /// workers, the texture thread, the frame pacer. The layer's other
@@ -2144,6 +2166,7 @@ fn create(usage: HostUse) -> windows::core::Result<Host> {
         let adapter = selected.cast::<IDXGIAdapter3>().ok();
         let nvidia = desc.VendorId == 0x10de;
         let amd = desc.VendorId == 0x1002;
+        crate::rt::set_host_vendor(desc.VendorId);
         let rdna2 = amd && larp_shader::emit::rdna2_device(desc.DeviceId);
         // Set these before any worker, heap probe, or translation cache key
         // is made (vodka-rdna 830c64b, 48f5910). The console DXGI shim
@@ -7733,7 +7756,10 @@ impl Host {
     fn open_prelude(&self, queue: usize, prelude: &mut Vec<PreludeWork<CardFill>>) -> SubmissionTail<'static> {
         let compute = queue == crate::queues::COMPUTE && crate::queues::async_compute();
         let Some(small) = self.small_list_for(compute) else {
-            fail(format_args!("no host list for the submission prelude"));
+            // No list because the device is gone: what DRED recorded (the fault, the breadcrumbs) goes
+            // with the failure, as on the other removal paths.
+            let data = if dred_hw_on() { self.removal_data(&[]) } else { String::new() };
+            fail(format_args!("no host list for the submission prelude{data}"));
         };
         Self::record_prelude(&small.1, prelude, None);
         SubmissionTail::Prelude(compute, small)
@@ -16117,11 +16143,48 @@ impl Host {
     /// The host adapter's dedicated video memory in bytes (its physical
     /// size), or 0 where it cannot be asked. Unlike [`Self::video_memory`]'s
     /// budget this does not move with other processes or `--card-budget`.
+    ///
+    /// An integrated GPU ([`Self::integrated`]: Intel Arc B390 on a Core
+    /// Ultra X9, AMD's APUs) has no memory of its own: what it calls
+    /// dedicated is the firmware's carve-out (128 MB on Intel), and what it
+    /// uses is the PC's memory shared with it. Its size is that shared
+    /// memory: taken at 128 MB, the streaming pager would cut the title's
+    /// categories to a third of it, some 42 MB, and textures would stay at
+    /// their coarsest levels.
     pub(crate) fn adapter_memory(&self) -> u64 {
-        self.adapter
-            .as_ref()
-            .and_then(|a| unsafe { a.GetDesc1() }.ok())
-            .map_or(0, |d| d.DedicatedVideoMemory as u64)
+        let Some(desc) = self.adapter.as_ref().and_then(|a| unsafe { a.GetDesc1() }.ok()) else {
+            return 0;
+        };
+        let dedicated = desc.DedicatedVideoMemory as u64;
+        if self.integrated() {
+            return dedicated.max(desc.SharedSystemMemory as u64);
+        }
+        dedicated
+    }
+
+    /// Whether the card shares the PC's memory instead of having its own
+    /// (D3D12's UMA: an integrated GPU). Asked of the device once.
+    pub(crate) fn integrated(&self) -> bool {
+        static UMA: OnceLock<bool> = OnceLock::new();
+        *UMA.get_or_init(|| {
+            let mut architecture = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
+            // SAFETY: a plain query that fills our structure, node 0.
+            let asked = unsafe {
+                self.device.CheckFeatureSupport(
+                    D3D12_FEATURE_ARCHITECTURE1,
+                    (&raw mut architecture).cast(),
+                    size_of_val(&architecture) as u32,
+                )
+            };
+            let uma = asked.is_ok() && architecture.UMA.as_bool();
+            if uma {
+                tracing::info!(
+                    cache_coherent = architecture.CacheCoherentUMA.as_bool(),
+                    "host device: an integrated GPU (UMA); its memory is the PC's memory shared with it"
+                );
+            }
+            uma
+        })
     }
 
     /// Both of the system's memory groups for this process, in bytes: for

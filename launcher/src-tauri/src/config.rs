@@ -90,6 +90,11 @@ pub struct LaunchOptions {
     pub dlss_int8: String,
     pub rt: String,
     pub mip_bias: Option<f32>,
+    /// `LARP_MIP_BIAS` while an upscaler is on, where `mip_bias` sets no
+    /// number: `off` (the title's own bias), `auto-soft` (log2 of the
+    /// render/display ratio: Intel's XeSS and AMD's FSR guidance, -0.585 at
+    /// Quality) or `auto` (one level sharper still: NVIDIA's DLSS guidance).
+    pub mip_bias_mode: String,
     pub subrender_workers: u8,
     pub lazy_pipelines: bool,
     pub prepare_mode: String,
@@ -102,6 +107,10 @@ pub struct LaunchOptions {
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
+    /// Which cores the game's threads run on (`LARP_CORES`): `auto` (the
+    /// layer's choice: the P-cores, with the E-cores beside them on chips
+    /// with few P-cores), `fastest` (P-cores only) or `free` (Windows decides).
+    pub cpu_placement: String,
     pub weather_fix: bool,
     pub gpu_crash_diagnostics: bool,
     #[serde(flatten, with = "ds_input")]
@@ -130,6 +139,7 @@ impl Default for LaunchOptions {
             dlss_int8: "off".into(),
             rt: "hardware".into(),
             mip_bias: None,
+            mip_bias_mode: "off".into(),
             subrender_workers: 8,
             lazy_pipelines: false,
             prepare_mode: "full".into(),
@@ -142,6 +152,7 @@ impl Default for LaunchOptions {
             allow_tearing: true,
             vsync: false,
             async_compute: true,
+            cpu_placement: "auto".into(),
             weather_fix: false,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
@@ -301,7 +312,9 @@ impl Config {
                     config.launch.subrender_workers = clamped;
                     dirty = true;
                 }
-                if config.launch.rt != "hardware" {
+                // "off" stays: rays against an empty TLAS, no BVH builds (LARP_RT=off), to tell a GPU
+                // that faults in ray tracing from one that doesn't; anything else is "hardware".
+                if !matches!(config.launch.rt.as_str(), "hardware" | "off") {
                     config.launch.rt = "hardware".into();
                     dirty = true;
                 }
@@ -386,6 +399,10 @@ impl Config {
         ensure!(
             matches!(options.prepare_mode.as_str(), "full" | "balanced" | "fast"),
             "Choose a supported shader preparation mode"
+        );
+        ensure!(
+            matches!(options.mip_bias_mode.as_str(), "off" | "auto-soft" | "auto"),
+            "Choose a texture sharpness mode"
         );
         ensure!(
             (5..=8).contains(&options.subrender_workers),
@@ -670,15 +687,12 @@ mod tests {
     }
 
     #[test]
-    fn migrates_legacy_rt_off_to_hardware() {
+    fn keeps_rt_off_and_migrates_other_values_to_hardware() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            dir.path().join("launcher-config.json"),
-            r#"{"launch": {"rt": "off"}}"#,
-        )
-        .unwrap();
-        let loaded = Config::load(dir.path()).unwrap();
-        assert_eq!(loaded.launch.rt, "hardware");
+        fs::write(dir.path().join("launcher-config.json"), r#"{"launch": {"rt": "off"}}"#).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.rt, "off");
+        fs::write(dir.path().join("launcher-config.json"), r#"{"launch": {"rt": "software"}}"#).unwrap();
+        assert_eq!(Config::load(dir.path()).unwrap().launch.rt, "hardware");
     }
 
     #[test]

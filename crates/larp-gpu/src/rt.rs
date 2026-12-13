@@ -1413,14 +1413,14 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         return Some((s.gpu, array));
     }
     // A top level in the title's structure memory whose first build has not been recorded
-    // yet: the dispatch is dropped until it has been, not bound to the empty one (SousaTrashBin
-    // 747eec1). With a warm driver cache the title's first builds are recorded before the first
-    // dispatches that trace them. With a cold cache (the driver making pipelines as they are
-    // first used) the builds are recorded seconds later, and a program that traces the empty
-    // top level there never ends: 3592426e3e9142d8 (Primary_GatherVBuffer_WithFar), the first
-    // world frames after a driver cache rebuild, device removed 0x887A0006. A view of an
-    // address outside that memory still gets the empty one. `LARP_DROP_UNBUILT_RT=0` binds the
-    // empty one as before.
+    // yet: the dispatch is dropped until it has been, not bound to the empty one (upstream
+    // 0.7.0, from vodka-rdna 48c2cb4 / SousaTrashBin 747eec1). A program that traces the empty
+    // top level there can run without end: 3592426e3e9142d8 (Primary_GatherVBuffer_WithFar) on
+    // Radeon, device removed 0x887A0006; on an Intel Arc B390 (Core Ultra X9 388H) the GPU
+    // stopped in the same barrier span, beside f22a76fcb967ee59, at the world's first frames
+    // (full DRED, 2026-12-13, LARP_RT=off: nothing is ever built). A view of an address
+    // outside that memory still gets the empty one. `LARP_DROP_UNBUILT_RT=0` binds the empty
+    // one as before.
     if drop_unbuilt()
         && let Some(t) = title.filter(|&t| t != 0 && in_structure_memory(t))
     {
@@ -1440,32 +1440,61 @@ fn in_structure_memory(at: u64) -> bool {
     b.by_gpu.range(..=at).next_back().is_some_and(|(&gpu, block)| at - gpu < block.width)
 }
 
-/// Radeon can hang while tracing a top level that is still waiting
-/// for its first build (vodka-rdna 48c2cb4, SousaTrashBin 747eec1).
-/// Other adapters retain the existing empty-TLAS fallback by default.
-fn drop_unbuilt() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| drop_unbuilt_for(
-        larp_shader::emit::host_is_amd(),
-        std::env::var("LARP_DROP_UNBUILT_RT").ok().as_deref(),
-    ))
+/// The host adapter's PCI vendor (0x10DE NVIDIA, 0x1002 AMD, 0x8086 Intel), set when the
+/// device is made ([`set_host_vendor`]); 0 before.
+static HOST_VENDOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Notes the host adapter's vendor for [`drop_unbuilt`]'s default.
+pub(crate) fn set_host_vendor(vendor: u32) {
+    HOST_VENDOR.store(vendor, Ordering::Relaxed);
 }
 
-fn drop_unbuilt_for(amd: bool, asked: Option<&str>) -> bool {
+/// Whether dispatches over structures nothing has built are dropped: a trace of a top level
+/// still waiting for its first build, and a walk of the console's structures, which nothing
+/// builds ([`walks_unbuilt`]). GPUs whose lanes run in step (Radeon, Intel Arc) can hang in
+/// them; NVIDIA keeps upstream's empty-TLAS fallback. `LARP_DROP_UNBUILT_RT=1|0` decides;
+/// else `LARP_RT_UNBUILT=skip|run` (this fork's earlier switch); else the vendor.
+fn drop_unbuilt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let vendor = HOST_VENDOR.load(Ordering::Relaxed);
+        let lockstep = matches!(vendor, 0x1002 | 0x8086) || larp_shader::emit::host_is_amd();
+        let asked = std::env::var("LARP_DROP_UNBUILT_RT").ok();
+        let older = std::env::var("LARP_RT_UNBUILT").ok();
+        let on = drop_unbuilt_for(lockstep, asked.as_deref(), older.as_deref());
+        tracing::info!(
+            vendor = format_args!("{vendor:#06x}"),
+            "host ray tracing: dispatches over structures nothing has built are {} (LARP_DROP_UNBUILT_RT={})",
+            if on { "dropped" } else { "run" },
+            u8::from(on)
+        );
+        on
+    })
+}
+
+fn drop_unbuilt_for(lockstep: bool, asked: Option<&str>, older: Option<&str>) -> bool {
     match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        Some("1" | "on" | "true") => true,
-        Some("0" | "off" | "false") => false,
-        _ => amd,
+        Some("1" | "on" | "true") => return true,
+        Some("0" | "off" | "false") => return false,
+        _ => {}
+    }
+    match older.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("skip" | "1" | "on") => true,
+        Some("run" | "0" | "off") => false,
+        _ => lockstep,
     }
 }
 
 #[test]
-fn unbuilt_rt_guard_defaults_to_radeon_only() {
-    assert!(drop_unbuilt_for(true, None));
-    assert!(!drop_unbuilt_for(false, None));
-    assert!(!drop_unbuilt_for(true, Some(" OFF ")));
-    assert!(drop_unbuilt_for(false, Some("1")));
-    assert!(!drop_unbuilt_for(false, Some("invalid")));
+fn unbuilt_rt_guard_defaults_to_lockstep_gpus() {
+    assert!(drop_unbuilt_for(true, None, None));
+    assert!(!drop_unbuilt_for(false, None, None));
+    assert!(!drop_unbuilt_for(true, Some(" OFF "), None));
+    assert!(drop_unbuilt_for(false, Some("1"), None));
+    assert!(!drop_unbuilt_for(false, Some("invalid"), None));
+    assert!(drop_unbuilt_for(false, None, Some("skip")));
+    assert!(!drop_unbuilt_for(true, None, Some("run")));
+    assert!(!drop_unbuilt_for(true, Some("0"), Some("skip")));
 }
 
 /// A dispatch of the program `hash` dropped by [`drop_unbuilt`]'s rule: said once per program.
@@ -2223,10 +2252,10 @@ pub(crate) fn walks_bound(hash: &str) {
 ///
 /// False: the dispatch is dropped ([`drop_unbuilt`]). Its walks read node memory that no
 /// build ever writes in the console's layout (the host builds its own structures, and under
-/// `LARP_RT=off` nothing builds at all), and on AMD such a walk can run without end: the
-/// device removed 0x887A0006 in 6d7fe7745ab9c6d8 (RaytraceVBuffer_..._WithFar) right after
-/// this program was said (2026-12-12). Its effect is lost either way: what it would have
-/// traced is not there.
+/// `LARP_RT=off` nothing builds at all), and on GPUs whose lanes run in step such a walk can
+/// run without end: on AMD the device removed 0x887A0006 in 6d7fe7745ab9c6d8
+/// (RaytraceVBuffer_..._WithFar) right after this program was said (2026-12-12). Its effect
+/// is lost either way: what it would have traced is not there.
 pub(crate) fn walks_unbuilt(hash: &str) -> bool {
     let run = !drop_unbuilt();
     if !run {

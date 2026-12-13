@@ -1301,5 +1301,13 @@ export default {
   "{0}: {1} PC Setup fixes are not applied yet ({2}). Apply them below and try again.": "{0}：還有 {1} 項電腦檢查修復尚未應用（{2}）。請在下方應用後重試。",
   "{0}: {1} PC Setup {2} not applied yet ({3}). Apply them below and try again.": "{0}：「電腦設定」中還有 {1} 項修復{2}尚未套用（{3}）。請在下方套用後再試一次。",
   "−1 Level": "降低 1 級",
-  "−2 Levels": "降低 2 級"
+  "−2 Levels": "降低 2 級",
+  "Texture Sharpness with Upscaler": "超解析度下的材質清晰度",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "在超解析度以低於輸出解析度算繪時保持材質清晰。較強的設定可能出現閃爍。",
+  "CPU Core Placement": "CPU 核心分配",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "由哪些處理器核心執行遊戲。自動模式會在 P 核較少的晶片上加入 E 核，並避開低功耗核心。",
+  "Matched": "匹配",
+  "Strong": "強",
+  "P-cores only": "僅 P 核心",
+  "Windows decides": "由 Windows 決定"
 } satisfies Record<string, string>

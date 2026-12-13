@@ -59,6 +59,8 @@ export interface LaunchOptions {
   allowTearing: boolean
   vsync: boolean
   asyncCompute: boolean
+  cpuPlacement: string
+  mipBiasMode: string
   weatherFix: boolean
   gpuCrashDiagnostics: boolean
   dsInput: 'auto' | 'native' | 'sdl'
@@ -124,11 +126,35 @@ export interface UpdateProgress {
   total: number | null
 }
 
+/** A processor's cores by kind (launcher `hardware::CoreLayout`). */
+export interface CoreLayout {
+  /** Cores of the fastest kind (P-cores) and their threads. */
+  fastest: number
+  fastestThreads: number
+  /** Cores of another kind under the same L3 (E-cores). */
+  sharing: number
+  /** Cores on a low-power island (LP E-cores). */
+  island: number
+  /** Threads the game runs on with CPU core placement on Auto. */
+  gameThreads: number
+}
+
 export interface Hardware {
   gpu: string | null
   vendorId: number | null
+  /** The card's own memory; for an integrated GPU, the PC's memory shared with it. */
   vramBytes: number | null
+  /** The GPU shares the PC's memory (Intel Arc B390 on a Core Ultra X9, AMD APUs). */
+  integratedGpu: boolean
   logicalCores: number
+  cpu: string | null
+  cores: CoreLayout | null
+  /** true on battery, false plugged in, null without a battery. */
+  onBattery: boolean | null
+  /** Installed memory (an integrated GPU's memory is part of it). */
+  ramBytes: number | null
+  /** The primary display's current mode. */
+  display: { width: number; height: number; refresh: number } | null
   os: string
 }
 

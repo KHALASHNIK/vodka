@@ -1,0 +1,166 @@
+name: Build Windows release (Core Ultra)
+
+# Builds vodka.exe and vodka-launcher.exe on a GitHub-hosted Windows runner with
+# scripts/build-release.ps1, for anyone without Rust, Visual Studio Build Tools and the
+# Windows SDK set up locally.
+#
+# It runs on every push to the core-ultra-0.7.0 (or 0.6.3) branch, or from the Actions tab ("Run
+# workflow"). Before the long fat-LTO build it runs the same tests as upstream's Windows
+# checks, on Windows. The package is attached to the run as an artifact, and is also
+# committed (split into parts under GitHub's file-size limit) to the core-ultra-binaries
+# branch, so a plain `git fetch` can take it. A failed run commits its log there instead.
+
+on:
+  push:
+    branches: [core-ultra-0.7.0, core-ultra-0.6.3]
+    paths-ignore:
+      - '**/*.md'
+  workflow_dispatch:
+    inputs:
+      target_cpu:
+        description: 'Processor vodka.exe is compiled for. pantherlake: Intel Core Ultra Series 3 only (Core Ultra X9 388H). x86-64-v3: any AVX2 CPU.'
+        type: choice
+        options:
+          - pantherlake
+          - x86-64-v3
+          - arrowlake
+          - lunarlake
+          - meteorlake
+        default: pantherlake
+
+permissions:
+  # To commit the package to the core-ultra-binaries branch.
+  contents: write
+
+concurrency:
+  group: core-ultra-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TARGET_CPU: ${{ inputs.target_cpu || 'pantherlake' }}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    # Fat LTO with one codegen unit is slow on a 4-core runner.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # build-release.ps1 stamps the commit into both executables.
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install pnpm
+        shell: pwsh
+        run: npm install --global pnpm@11.21.0
+
+      - name: Rust toolchain from rust-toolchain.toml
+        shell: pwsh
+        run: |
+          # rustc through rustup's proxy installs the pinned toolchain if it is missing.
+          rustc -vV
+          rustup show
+          rustc --print cfg -C "target-cpu=$env:TARGET_CPU" | Select-String target_feature
+
+      - name: Tests (upstream's Windows checks, plus larp-core)
+        shell: powershell
+        run: |
+          $logs = Join-Path $env:RUNNER_TEMP 'logs'
+          New-Item -ItemType Directory -Force $logs | Out-Null
+          $ErrorActionPreference = 'Continue'
+          cargo test --locked --lib -p larp-core *>&1 | Tee-Object -FilePath (Join-Path $logs 'tests.log')
+          if ($LASTEXITCODE -ne 0) { throw "larp-core tests failed ($LASTEXITCODE)" }
+          .\scripts\check.ps1 *>&1 | Tee-Object -Append -FilePath (Join-Path $logs 'tests.log')
+          if (-not $?) { throw 'scripts\check.ps1 failed' }
+
+      - name: Build and package
+        shell: powershell
+        run: |
+          $logs = Join-Path $env:RUNNER_TEMP 'logs'
+          $ErrorActionPreference = 'Continue'
+          .\scripts\build-release.ps1 -TargetCpu $env:TARGET_CPU -TargetDir "$env:RUNNER_TEMP\target" -SkipInstaller *>&1 |
+            Tee-Object -FilePath (Join-Path $logs 'build.log')
+          if (-not $? -or -not (Test-Path dist\vodka-win64.zip)) { throw 'build-release.ps1 failed' }
+
+      - name: Add the runtimes (ready to run)
+        shell: powershell
+        run: |
+          # VODKA's own downloader, with its pinned SHA-256s: Direct3D 12 Agility SDK, SDL3, FSR and XeSS
+          # (no NVIDIA runtimes: this build is for an Intel laptop). Their licenses come with them.
+          $ErrorActionPreference = 'Stop'
+          $ready = Join-Path $env:RUNNER_TEMP 'vodka-win64'
+          if (Test-Path $ready) { Remove-Item -Recurse -Force $ready }
+          Expand-Archive -LiteralPath dist\vodka-win64.zip -DestinationPath $ready
+          $root = (Get-ChildItem -LiteralPath $ready -Recurse -Filter vodka.exe | Select-Object -First 1).DirectoryName
+          & (Join-Path $root 'scripts\get-runtimes.ps1') -Destination $root -Components D3D12, SDL3, FSR, XeSS *>&1 |
+            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'logs\runtimes.log')
+          foreach ($file in 'D3D12\D3D12Core.dll', 'SDL3.dll', 'fsr\amd_fidelityfx_loader_dx12.dll', 'xess\libxess.dll', 'xess\libxess_fg.dll') {
+            if (-not (Test-Path (Join-Path $root $file))) { throw "runtime missing after get-runtimes.ps1: $file" }
+          }
+          Compress-Archive -Path (Join-Path $root '*') -DestinationPath dist\vodka-win64-ready.zip -CompressionLevel Optimal
+          Get-ChildItem -Recurse $root | Where-Object { -not $_.PSIsContainer } | ForEach-Object { $_.FullName.Substring($root.Length + 1) } |
+            Set-Content (Join-Path $env:RUNNER_TEMP 'logs\ready-files.txt')
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vodka-win64-${{ env.TARGET_CPU }}
+          path: |
+            dist/vodka-win64.zip
+            dist/vodka-win64-ready.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Commit the package to core-ultra-binaries
+        if: success()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'binaries'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          # 45 MB parts: GitHub refuses files over 100 MB and warns above 50 MB.
+          $zip = [IO.File]::OpenRead((Resolve-Path dist\vodka-win64-ready.zip))
+          $buffer = New-Object byte[] (45MB)
+          $part = 0
+          while (($read = $zip.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $name = Join-Path $out ('vodka-win64-ready.zip.part{0:D3}' -f $part)
+            $file = [IO.File]::Create($name); $file.Write($buffer, 0, $read); $file.Close()
+            $part++
+          }
+          $zip.Close()
+          Copy-Item dist\SHA256SUMS.txt $out
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'logs\*.log') $out
+          (Get-FileHash dist\vodka-win64-ready.zip -Algorithm SHA256).Hash.ToLower() | Set-Content (Join-Path $out 'vodka-win64-ready.zip.sha256')
+          @("commit $env:GITHUB_SHA", "target-cpu $env:TARGET_CPU", "run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "status success") |
+            Set-Content (Join-Path $out 'BUILD.txt')
+          Set-Location $out
+          git init -q -b core-ultra-binaries
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -q -m "vodka-win64 ($env:TARGET_CPU) for $env:GITHUB_SHA"
+          git push -q --force "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" core-ultra-binaries
+
+      - name: Commit the failure log to core-ultra-binaries
+        if: failure()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'failure'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'logs\*.log') $out -ErrorAction SilentlyContinue
+          @("commit $env:GITHUB_SHA", "target-cpu $env:TARGET_CPU", "run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "status failure") |
+            Set-Content (Join-Path $out 'BUILD.txt')
+          Set-Location $out
+          git init -q -b core-ultra-binaries
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -q -m "failed build for $env:GITHUB_SHA"
+          git push -q --force "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" core-ultra-binaries

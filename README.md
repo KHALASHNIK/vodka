@@ -99,6 +99,16 @@ FSR is also available for both upscaler and frame generator (`frame_generator = 
 
 The launcher's **PC Setup** page checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
 
+### Intel Core Ultra laptops (Panther Lake, Arrow Lake H)
+
+> Modified version: this section and the changes it describes were added between 2026-12-11 and 2026-12-13 (first on 0.6.3, carried onto 0.7.0 on 2026-12-13) and are not part of skuza's VODKA 0.7.0 release.
+
+Chips such as the **Core Ultra X9 388H** have 4 P-cores, 8 E-cores sharing the P-cores' L3, and 4 LP E-cores on a low-power island. VODKA runs the game on the **P- and E-cores together** and keeps it off the LP E-cores (**Settings → Advanced → CPU Core Placement**, `LARP_CORES=fast|fastest|free`, threshold `LARP_CORES_MIN`, default 8). The Play facts bar and **PC Setup → Processor cores** show the layout.
+
+On the **Intel Arc B390** integrated GPU, press **Apply Laptop Profile** (Settings → Upscaling & Frame Gen, or PC Setup). It reads your memory and screen, keeps the look (Series S detail, 100 % draw distance and crowds, full textures with 32 GB of memory) and runs steadily: output matched to a 16:10 screen, FSR Quality with light sharpening and matched texture sharpness (**Texture Sharpness with Upscaler**), a steady 30 fps with frame generation off. Ray-tracing dispatches over structures nothing has built yet are dropped on Intel (`LARP_DROP_UNBUILT_RT`): on the Arc B390 they hung the GPU at the world's first frames. Play **plugged in** in **Best performance** power mode (PC Setup checks both). Arc is not part of upstream VODKA's testing.
+
+For a build tuned to your chip: `.\scripts\build-release.ps1 -TargetCpu pantherlake -AllowDirty` (that `vodka.exe` may not start on other processors). Unpatched binaries can get the same core placement from `scripts\core-ultra\Start-VODKA-CoreUltra.ps1`.
+
 ### Mods
 
 Open **Mods** in the launcher and select **Open folder**. Copy trusted `.dll` or `.asi` files directly into the `mods` folder beside `vodka.exe`. Return to the launcher to refresh the list. Mods can access your files and run code on your PC.

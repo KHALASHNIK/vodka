@@ -18,8 +18,17 @@ of this script.
 Builds only the portable package and removes any previous installer from dist.
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes, including untracked files (test builds only).
+.PARAMETER TargetCpu
+The processor vodka.exe is compiled for (rustc -C target-cpu). The default, x86-64-v3, runs on
+every AVX2 processor and is what releases ship. A named processor (pantherlake for Intel Core
+Ultra Series 3 such as the Core Ultra X9 388H, arrowlake, lunarlake, meteorlake) or native (the
+building PC's own) tunes instruction choice and scheduling for that chip and may use its newer
+instructions (AVX-VNNI, AVX-IFMA): such a vodka.exe can crash with an illegal instruction on
+other processors. For a personal build only; never for a published release.
 .EXAMPLE
 .\scripts\build-release.ps1 -TargetDir F:\DevCaches\vodka-fat
+.EXAMPLE
+.\scripts\build-release.ps1 -TargetCpu pantherlake -AllowDirty
 #>
 [CmdletBinding()]
 param(
@@ -27,6 +36,8 @@ param(
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
     [switch]$AllowDirty,
+    [ValidateSet('x86-64-v3', 'pantherlake', 'arrowlake', 'lunarlake', 'meteorlake', 'native')]
+    [string]$TargetCpu = 'x86-64-v3',
     [switch]$Help
 )
 
@@ -223,10 +234,13 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
 
+    if ($TargetCpu -ne 'x86-64-v3') {
+        Write-Warning "vodka.exe is compiled for '$TargetCpu': it may not start on other processors. Do not publish this build."
+    }
     # vodka.exe: fat LTO and one codegen unit, as the published builds are.
     Invoke-Build $repo @{
         DXC = $dxc
-        RUSTFLAGS = '-C target-cpu=x86-64-v3'
+        RUSTFLAGS = "-C target-cpu=$TargetCpu"
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'

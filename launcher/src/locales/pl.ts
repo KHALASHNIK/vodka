@@ -1056,5 +1056,13 @@ export default {
   "{0}/{1} Verified": "Zweryfikowano {0}/{1}",
   "{0}/{1} runtimes verified": "Zweryfikowane komponenty: {0}/{1}",
   "−1 Level": "−1 poziom",
-  "−2 Levels": "−2 poziomy"
+  "−2 Levels": "−2 poziomy",
+  "Texture Sharpness with Upscaler": "Ostrość tekstur przy skalowaniu obrazu",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "Utrzymuje ostre tekstury, gdy skalowanie obrazu renderuje poniżej rozdzielczości wyjściowej. Silniejsze ustawienie może migotać.",
+  "CPU Core Placement": "Przydział rdzeni procesora",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "Które rdzenie procesora uruchamiają grę. Automatycznie dodaje rdzenie E w układach z małą liczbą rdzeni P i omija rdzenie niskiego poboru.",
+  "Matched": "Dopasowane",
+  "Strong": "Mocne",
+  "P-cores only": "Tylko rdzenie P",
+  "Windows decides": "Decyduje Windows"
 } satisfies Record<string, string>

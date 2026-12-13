@@ -1056,5 +1056,13 @@ export default {
   "{0}/{1} Verified": "{0}/{1} doğrulandı",
   "{0}/{1} runtimes verified": "{0}/{1} bileşen doğrulandı",
   "−1 Level": "−1 seviye",
-  "−2 Levels": "−2 seviye"
+  "−2 Levels": "−2 seviye",
+  "Texture Sharpness with Upscaler": "Çözünürlük yükseltici ile doku keskinliği",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "Çözünürlük yükseltici çıkış çözünürlüğünün altında işlerken dokuları keskin tutar. Daha güçlü ayar titreşebilir.",
+  "CPU Core Placement": "İşlemci çekirdeği yerleşimi",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "Oyunu hangi işlemci çekirdeklerinin çalıştıracağı. Otomatik, az P çekirdeği olan yongalarda E çekirdeklerini ekler ve düşük güçlü çekirdeklerden kaçınır.",
+  "Matched": "Eşleşen",
+  "Strong": "Güçlü",
+  "P-cores only": "Yalnızca P çekirdekleri",
+  "Windows decides": "Windows karar verir"
 } satisfies Record<string, string>

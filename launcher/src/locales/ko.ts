@@ -1272,5 +1272,13 @@ export default {
   "{0}/{1} Verified": "{0}/{1} 검증됨",
   "{0}/{1} runtimes verified": "런타임 {0}/{1} 검증됨",
   "−1 Level": "−1단계",
-  "−2 Levels": "−2단계"
+  "−2 Levels": "−2단계",
+  "Texture Sharpness with Upscaler": "업스케일러 사용 시 텍스처 선명도",
+  "Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.": "업스케일러가 출력 해상도보다 낮게 렌더링할 때도 텍스처를 선명하게 유지합니다. 더 강한 설정은 반짝임이 생길 수 있습니다.",
+  "CPU Core Placement": "CPU 코어 배치",
+  "Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.": "게임을 실행할 프로세서 코어입니다. 자동은 P코어가 적은 칩에서 E코어를 추가하고 저전력 코어는 피합니다.",
+  "Matched": "맞춤",
+  "Strong": "강하게",
+  "P-cores only": "P코어만",
+  "Windows decides": "Windows가 결정"
 } satisfies Record<string, string>

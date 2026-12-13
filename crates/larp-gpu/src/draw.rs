@@ -4203,8 +4203,8 @@ impl State {
                 return false;
             }
             // A program that reads title memory by address and traces no host structure walks
-            // the console's structures, which nothing builds: the dispatch is dropped
-            // (`LARP_DROP_UNBUILT_RT=0` runs it).
+            // the console's structures, which nothing builds: the dispatch is dropped on GPUs
+            // whose lanes run in step (`LARP_DROP_UNBUILT_RT=0` runs it).
             if plan.memory && !plan.structures && !crate::rt::walks_unbuilt(&stage.shader.hash) {
                 return false;
             }

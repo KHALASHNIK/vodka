@@ -327,6 +327,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DS_TRIGGER_STRENGTH",
     "LARP_DS_LIGHTBAR",
     "LARP_MIP_BIAS",
+    // CPU Core Placement: `fastest` or `free`, else unset for the runtime's own choice.
+    "LARP_CORES",
     "LARP_KEPT_MIPS_MB",
     "LARP_DSTORAGE_CACHE_GB",
 ];
@@ -530,7 +532,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
 
     child
-        .env("LARP_RT", "hardware")
+        .env("LARP_RT", if launch.rt == "off" { "off" } else { "hardware" })
         .env(
             "LARP_SUBRENDER_WORKERS",
             launch.subrender_workers.to_string(),
@@ -562,6 +564,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.vsync {
         child.env("LARP_VSYNC", "1");
+    }
+    // Unset for `auto`: the layer's own choice, or a user's LARP_CORES
+    // (not one of the launcher's keys, so it passes through).
+    if matches!(launch.cpu_placement.as_str(), "fastest" | "free") {
+        child.env("LARP_CORES", &launch.cpu_placement);
     }
     if !launch.async_compute {
         child.env("LARP_ASYNC_COMPUTE", "0");
@@ -603,6 +610,8 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if let Some(bias) = launch.mip_bias {
         child.env("LARP_MIP_BIAS", bias.to_string());
+    } else if matches!(launch.mip_bias_mode.as_str(), "auto-soft" | "auto") {
+        child.env("LARP_MIP_BIAS", &launch.mip_bias_mode);
     }
     if let Some(mb) = launch.kept_mips_mb {
         child.env("LARP_KEPT_MIPS_MB", mb.to_string());

@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.7.0 + Intel Core Ultra patches (modified version, 2026-12-13)
+
+> **Modified, unofficial build of VODKA 0.7.0.** The Intel Core Ultra changes below were first made on 0.6.3 and were carried onto skuza's 0.7.0 release on 2026-12-13. Not released by skuza.
+
+### Carried onto 0.7.0
+- 0.7.0 has its own guard for dispatches over unbuilt ray-tracing structures (`LARP_DROP_UNBUILT_RT`), on for Radeon only. This build keeps that guard and turns it on for Intel (vendor `0x8086`) too. `LARP_RT_UNBUILT=skip|run` still works. The adapter's vendor now comes from 0.7.0's adapter selection.
+- The launcher keeps 0.7.0's Shader preparation and GPU crash details settings beside Texture Sharpness and CPU Core Placement. The new option labels (Matched, Strong, P-cores only, Windows decides) are translated into the 12 languages, as 0.7.0's localization test asks. PC Setup keeps 0.7.0's Radeon line beside the Intel Arc advice.
+- Laptop profile on integrated Arc: FSR Quality with RCAS sharpening 0.3, and frame generation off, which matches `VODKA-CoreUltra.exe`. PC Setup now explains that Ultra Performance renders a third of the output width.
+
+## 0.6.3 + Intel Core Ultra patches (modified version, 2026-12-12)
+
+> **Modified, unofficial build of VODKA 0.6.3**, marked as GPLv3 §5(a) asks: changes for Intel Core Ultra hybrid laptops (Panther Lake: Core Ultra X9 388H, X7 358H and their siblings; also Arrow Lake H and Meteor Lake U). Not released by skuza. No shader or pipeline blob is invalidated; the first launch of a rebuilt `vodka.exe` rebuilds the warm pipeline manifest once (as any new build does), then launches are fast again. `LARP_CORES`, `LARP_CORES_MIN`, `LARP_THIN_THREADS` and `LARP_SPIN_MARGIN_US` are runtime-only for the manifest, so changing them never costs a warm start.
+
+### Thread placement on hybrid laptop chips
+- **The game now uses the E-cores too (`LARP_CORES=fast`, the default):** Upstream binds every title thread and the layer's frame threads to the cores of the highest efficiency class only, which on a Core Ultra X9 388H is **4 P-cores for the whole game** while 8 Darkmont E-cores on the same ring and L3 sat idle. Where the fastest cores have fewer than 8 processors (`LARP_CORES_MIN`), every core under the same L3 now joins them: **4 P + 8 E = 12 cores** on the 388H. The 4 LP E-cores (low-power island, no L3) stay out. Hosts with 8+ fastest-class processors (6C/12T, 8 P-core desktops, X3D CCD selection) are unchanged.
+- **Background work on the low-power island:** 0.6.0's background offload (`LARP_BG_ECORES`, decompression and in-world pipeline compiles) takes the processors outside the bound cores. With the 4 P + 8 E cores bound on a 388H, that is its 4 LP E-cores, which sat idle; elsewhere it is unchanged.
+- **`LARP_CORES=fastest`** keeps upstream's behaviour (fastest cores alone, background work on the other classes).
+- **Command-list translators sized by the cores off the low-power island** (`larp-gpu` `list/thin.rs`): 6 instead of 8 on a 388H, following the existing half-the-cores rule; unchanged on hosts without an island.
+- Topology logic lives in `crates/larp-core/src/cpu.rs` (pure, unit-tested; shared with the launcher).
+
+### Integrated GPUs (Intel Arc B390)
+- **Fixed texture streaming budget collapsing on integrated GPUs:** the pager sized its streaming categories from `DedicatedVideoMemory`, which an Intel iGPU reports as its 128 MB firmware carve-out, cutting the title's categories to ~42 MB. UMA adapters (D3D12 `ARCHITECTURE1.UMA`) now count the system memory shared with them (`Host::adapter_memory`, `Host::integrated`).
+
+### Look-preserving laptop profile
+- **Launcher → Apply Laptop Profile** (Upscaling callout and PC Setup): from the GPU, installed memory and the primary screen's mode, keeps the look (Series S detail, hardware RT, 100 % draw distance / crowds / traffic, full textures with 32 GB of memory) and runs steadily on an Arc B390: output matched to 16:10 screens (1920×1200), XeSS Quality, XeSS FG 2× on a 30 fps base (a locked 60 on 60/120/240 Hz), Reflex off. NVIDIA laptops get the 16:10 output and texture sharpness on top of Apply Best RTX Setup. Logic in `launcher/src/laptopProfile.ts` (pure, tested).
+- **Settings → Upscaling → Texture Sharpness with Upscaler** (`mipBiasMode`: off / matched = `LARP_MIP_BIAS=auto-soft` / strong = `auto`): textures keep the output resolution's detail while XeSS/FSR/DLSS render below it. The layer already had this, off by default; the launcher now offers it by name.
+- **`LARP_MIP_BIAS` is runtime-only for the warm manifest:** it touches only descriptor-heap samplers, never a root signature's static samplers, so changing it never costs a warm start.
+- **PC Setup:** integrated GPUs keep full textures from 28 GB of installed memory (`recommended_integrated_preset(ram_gb)`).
+- The launcher reads the primary display's mode (`EnumDisplaySettingsW`) and installed memory.
+- **`Start-VODKA-CoreUltra.ps1 -ApplyLaptopProfile`** brings the same profile to unpatched binaries (settings.ini and launcher-config.json, each backed up; the JSON is edited in place, value by value).
+- The manual GitHub build workflow defaults to `-TargetCpu pantherlake`.
+- **`VODKA-CoreUltra.exe`** (`scripts/core-ultra/exe/`, plain C without a C runtime, built with LLVM by `build.sh`): starts `vodka-launcher.exe` suspended, sets its affinity to the P- and E-cores before it runs, sets `LARP_CORES=free` / `LARP_THIN_THREADS`, offers the laptop profile once (through the script, `-NoStart -LogPath`), warns on battery; finds VODKA when kept elsewhere (its folder, the remembered one in `VODKA-CoreUltra.ini`, the folders around it, Downloads / Desktop / Documents / Games, else a file picker; only a folder with both `vodka-launcher.exe` and `vodka.exe` counts); `--info`, `--setup`, `--no-profile`, `--find`. Topology rules shared with `cpu.rs` in `topology.h`, tested by `topology_test.c`.
+- The script's laptop profile also sets **`streamBudget`** for integrated Arc on unpatched binaries (8192 MB with 32 GB of memory, else a sixth of RAM), which sidesteps upstream's 128 MB "dedicated memory" streaming collapse.
+
+### Arc B390 stability (GPU reset after the loading screen)
+- **Laptop profile, Arc stability update:** `asyncCompute` and `useMfgUnlocker` off and `hdr = off` on integrated Arc. Async compute runs part of the frame on a second GPU queue with cross-queue fence waits; it is tuned and benchmarked on NVIDIA. The profile marker is now `VODKA-CoreUltra.profile-v2`, so a laptop that took the first profile is offered the update once.
+- **`VODKA-CoreUltra.exe` reads VODKA's `crashes.log`** at each start. After an unseen GPU reset (`0x887A0005` / `0x887A0006` / `0x887A0007` in its newest entry), it offers the next step that has not been taken. First comes Windows' GPU timeout, raised from 2 s to 10 s (`TdrDelay`) and 20 s (`TdrDdiDelay`); this needs administrator approval and then a restart. Then stability level 1 (`LARP_ONE_QUEUE=1`), then level 2 (XeSS Balanced, textures one level down). The next run sets `LARP_D3D12_DRED=hw` so the reset's report names where the GPU stood. New switches: `--gpu-timeout`, `--undo-gpu-timeout`, `--restore`. The script gains `-FixGpuTimeout` and `-Stability 0|1|2`. Both work with VODKA 0.5.5 and 0.6.x: the switches it sets are not among the launcher's managed `LARP_` keys.
+
+### Diagnosing the Arc B390's device removal
+- **DRED data on every removal path:** when the device is gone before a submission's prelude gets a list (`no host list for the submission prelude`), the failure now carries `removal_data`: the page fault address and the allocations around it, plus the breadcrumbs. Before, this path exited with no report, even with `LARP_D3D12_DRED` set.
+- **`rt: "off"` is kept by the launcher** and passed on as `LARP_RT=off` (rays trace against an empty TLAS, with no BVH builds). Upstream 0.6.3 migrates it to `hardware`. This makes it possible to tell whether a GPU faults in ray tracing.
+
+### Ray tracing over unbuilt structures (`LARP_RT_UNBUILT`)
+- **`LARP_RT_UNBUILT=skip`** stops the title's programs whose walks read console ray-tracing structures that nothing builds from being dispatched (`rt.rs`, `draw.rs`). Upstream warns and runs them. On the Core Ultra X9 388H's Arc B390, the GPU hung for good (`0x887A0006`) about half a second after six of them first ran, at the world's first frames. That happened with frame generation off, the replacement shaders off and one host queue. The default stays upstream's (`run`). `VODKA-CoreUltra.exe` sets `skip` on hybrid laptop chips, and the setting counts as runtime-only for the warm manifest.
+
+### Unbuilt ray-tracing structures dropped on Intel and Radeon (`LARP_DROP_UNBUILT_RT`, from 0.7.0)
+- **Backported from VODKA 0.7.0** (vodka-rdna 48c2cb4, SousaTrashBin 747eec1): a dispatch that traces a top level in the title's structure memory that has not been built yet is dropped. Before, it was bound to an empty TLAS. Programs that walk the console's structures, which nothing builds, are dropped too. Upstream enables this for Radeon only, where `Primary_GatherVBuffer_WithFar` (3592426e3e9142d8) "never ends" on an empty top level. This build also enables it for Intel (vendor `0x8086`), because a full DRED report from the Arc B390 (2026-12-13, `LARP_RT=off`) showed the GPU stopped inside the same barrier span. That span holds 3592426e3e9142d8 and `ScreenProbes_TraceRays_..._WithFar` (f22a76fcb967ee59), and the stuck command was dispatch 741447eb077ae6d3. NVIDIA keeps the empty-TLAS fallback.
+- `LARP_DROP_UNBUILT_RT=1|0` decides. Otherwise this fork's `LARP_RT_UNBUILT=skip|run` decides, and otherwise the GPU vendor does. The log says which applies. Runtime-only for the warm manifest.
+- `VODKA-CoreUltra.exe` 2.5 sets `LARP_DROP_UNBUILT_RT=1` on hybrid laptop chips. A stock VODKA 0.7.0 then gets the guard on an Arc too.
+
+### Memory check (VODKA-CoreUltra.exe 2.3)
+- Before every start, the exe writes a memory report to `logs\coreultra.log` in VODKA's data folder. It records RAM in use, the commit limit and how much is free, the `PagingFiles` setting, free space on the system drive, `TdrDelay` and the 8 programs using the most memory (summed by program name). When other programs hold over 9 GB of RAM, it names them and offers to check again. On 2026-12-12, two runs crashed in FSR frame generation at 96–99 % memory, while VODKA's own GPU memory stayed at about 2 GB.
+- The frame generation offer now also comes when a page file change is pending, and the page file needs 24 GB free on the system drive instead of 40 GB.
+
+### Memory and crash checks (VODKA-CoreUltra.exe 2.2)
+- **Memory on hybrid laptop chips:** `LARP_PRELOAD_NO_DEPTH=drawn` and `LARP_PIPELINE_WORKERS=4`, unless already set. On a Core Ultra X9 388H with 32 GB, a first load made 95,636 pipelines and kept 12,699 in memory. Memory reached 99 % and FSR frame generation then failed (`0xC0000005` reading `0x0`).
+- **Page file:** after any crash, if Windows' commit limit is under RAM + 16 GB, the exe offers a 16–32 GB page file on the system drive. This needs administrator approval and a restart, and only happens when 40 GB is free there. `--pagefile` and `--undo-pagefile` do the same by hand.
+- **Crash kinds:** the crash check now tells GPU resets apart from faults inside FSR's or XeSS's frame generation. After the latter, it offers to turn frame generation off (`--fg-off`, `--fg-on`; script `-FrameGeneration Off`).
+
+### Frame pacing
+- **`LARP_SPIN_MARGIN_US`** (0 to 4000, default 1500 unchanged): optional smaller spin tail for laptops where the CPU and iGPU share one power budget.
+
+### Launcher
+- **CPU detection:** processor name, P / E / LP E core counts and the threads the game runs on, shown in the Play facts bar (`Core Ultra X9 388H · 4P + 8E + 4LP`).
+- **Settings → Advanced → CPU Core Placement:** Auto (P + E on hybrid laptops) / P-cores only / Windows decides (`LARP_CORES`).
+- **Intel Arc:** integrated Arc shows its shared memory instead of "0 GB VRAM"; **Apply Intel Arc Setup** (XeSS SR Balanced on iGPU / Quality on cards, XeSS FG 2×, Reflex off) replaces the FSR suggestion on Arc; PC Setup recommends Series S + Texture Detail −1 for integrated GPUs.
+- **PC Setup → Processor cores** (which cores the game runs on) and **Laptop power** (on battery warning; Best performance power mode check with one-click fix).
+- **`build-release.ps1 -TargetCpu pantherlake`** (also `arrowlake`, `lunarlake`, `meteorlake`, `native`) for personal builds tuned to one chip. Default stays `x86-64-v3`.
+- **`scripts/core-ultra/Start-VODKA-CoreUltra.ps1`**: gives unpatched binaries the same core placement (launcher started on the P + E cores with `LARP_CORES=free`), plus power-mode and Intel Arc settings helpers.
+
 ## 0.7.0 - Camera controls, background saves and experimental Radeon support
 
 ### Camera and launcher

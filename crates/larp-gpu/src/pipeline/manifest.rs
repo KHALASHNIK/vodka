@@ -146,6 +146,15 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_MMCSS_RELAY",
     "LARP_ALIAS_TILED",
     "LARP_LATEWARP_PATH",
+    // Thread placement and pool sizes, and frame pacing: where and how
+    // threads run, not what a pipeline is.
+    "LARP_CORES",
+    "LARP_CORES_MIN",
+    "LARP_THIN_THREADS",
+    "LARP_SPIN_MARGIN_US",
+    // Which dispatches run, not how any pipeline is described.
+    "LARP_RT_UNBUILT",
+    "LARP_DROP_UNBUILT_RT",
 ];
 /// Nor do those with these prefixes.
 const RUNTIME_ONLY_PREFIXES: [&str; 3] = ["LARP_PRELOAD_", "LARP_LOG_", "LARP_FRAME_WARP"];
