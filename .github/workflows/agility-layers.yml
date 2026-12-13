@@ -1,0 +1,53 @@
+name: Agility SDK debug layer
+
+# The D3D12 debug layer (d3d12SDKLayers.dll) of the Agility SDK that VODKA ships (1.620.2), for runs with
+# LARP_D3D12_DEBUG=1 / LARP_D3D12_GBV=1. The loader takes it only from the folder D3D12Core.dll comes from,
+# and only of the same version. It is taken from the package that scripts/get-runtimes.ps1 pins (same URL and
+# SHA-256). The step checks the file's Authenticode signature (Microsoft Corporation) and uploads it as an
+# artifact with its SHA-256.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [core-ultra-0.7.0]
+    paths: ['.github/workflows/agility-layers.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  layers:
+    runs-on: windows-latest
+    steps:
+      - name: Take d3d12SDKLayers.dll from the pinned Agility SDK package
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $url = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'
+          $want = '70489669C2BBEAF318B62D72B0AC3E753D521387BFC848C9763791C4E920BFCC'
+          $pkg = Join-Path $env:RUNNER_TEMP 'agility.zip'
+          Invoke-WebRequest -Uri $url -OutFile $pkg -UseBasicParsing
+          $got = (Get-FileHash -Algorithm SHA256 $pkg).Hash
+          if ($got -ne $want) { throw "package SHA-256 $got, pinned $want" }
+          $dir = Join-Path $env:RUNNER_TEMP 'agility'
+          Expand-Archive -LiteralPath $pkg -DestinationPath $dir
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          foreach ($name in 'd3d12SDKLayers.dll', 'D3D12Core.dll') {
+            $file = Get-ChildItem -LiteralPath (Join-Path $dir 'build\native\bin\x64') -Filter $name | Select-Object -First 1
+            if (-not $file) { throw "$name not in the package" }
+            $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              throw "$name signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+            }
+            Copy-Item -LiteralPath $file.FullName -Destination $out
+            "{0}  {1}  {2}  signed: {3}" -f (Get-FileHash -Algorithm SHA256 $file.FullName).Hash, $name,
+              $file.VersionInfo.FileVersion, $sig.SignerCertificate.Subject | Tee-Object -Append (Join-Path $out 'SHA256SUMS.txt')
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agility-1.620.2-debug-layer
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
