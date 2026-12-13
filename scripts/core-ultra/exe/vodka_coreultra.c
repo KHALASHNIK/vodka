@@ -1176,7 +1176,12 @@ static void start_launcher(const Kinds *k) {
         if (!GetEnvironmentVariableW(L"LARP_RT_UNBUILT", value, 16))
             SetEnvironmentVariableW(L"LARP_RT_UNBUILT", L"skip");
     }
-    if (ini_u64(L"State", L"Diagnose")) SetEnvironmentVariableW(L"LARP_D3D12_DRED", L"hw");
+    /* Diagnose=1: hardware breadcrumbs and page faults (LARP_D3D12_DRED=hw). Diagnose=2: also the program of each
+       draw and dispatch, so the report names the one the GPU stopped in (LARP_D3D12_DRED=1, slower). */
+    {
+        u64 diagnose = ini_u64(L"State", L"Diagnose");
+        if (diagnose) SetEnvironmentVariableW(L"LARP_D3D12_DRED", diagnose >= 2 ? L"1" : L"hw");
+    }
     wset(command, TEXT_CHARS, L"\"");
     wcat(command, TEXT_CHARS, launcher_path);
     wcat(command, TEXT_CHARS, L"\"");
