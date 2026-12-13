@@ -7418,9 +7418,34 @@ impl<'a> Lower<'a> {
         if !fits(mesh) {
             mesh.max_vertices = mesh.max_vertices.min(threads);
             mesh.max_primitives = mesh.max_primitives.min(threads);
-            // shortcut: outputs past the cap even at the lane count are
-            // still emitted with the lower maxima (drivers take them);
-            // refuse them here if one hangs.
+            // Outputs past the cap even at the lane count ([`super::mesh_output_cap`],
+            // on unless `LARP_MESH_OUTPUT_CAP=0`): the maxima come down by 32 at a time,
+            // the vertices' first while theirs are the larger share, until they fit. Lanes
+            // past them write nothing, and a primitive naming a vertex no lane writes is
+            // culled (`export`, `emit_indices`): a meshlet of more vertices than the
+            // maximum loses the triangles of its last ones. The Arc B390 (driver
+            // 32.0.101.9261) faulted in its own memory while drawing meshes, 15 s to 12
+            // min into a cutscene, and 57 of 5,966 mesh programs in its cache declared
+            // 33,280 to 35,328 bytes (65 to 69 scalars a vertex, 128 vertices).
+            if super::mesh_output_cap() {
+                let scalars = |els: &[SigElement]| els.iter().map(|e| u64::from(e.cols)).sum::<u64>();
+                let (per_vertex, per_primitive) = (scalars(outputs), scalars(prims));
+                while !fits(mesh) {
+                    let shares = (
+                        per_vertex * u64::from(mesh.max_vertices),
+                        per_primitive * u64::from(mesh.max_primitives),
+                    );
+                    if shares.0 >= shares.1 && mesh.max_vertices > 32 {
+                        mesh.max_vertices = (mesh.max_vertices.next_multiple_of(32) - 32).max(32);
+                    } else if mesh.max_primitives > 32 {
+                        mesh.max_primitives = (mesh.max_primitives.next_multiple_of(32) - 32).max(32);
+                    } else if mesh.max_vertices > 32 {
+                        mesh.max_vertices = (mesh.max_vertices.next_multiple_of(32) - 32).max(32);
+                    } else {
+                        break;
+                    }
+                }
+            }
             self.s.mesh = Some(mesh);
         }
         // `LARP_MESH_EXACT=1` with a plan: the call and the culls go at the

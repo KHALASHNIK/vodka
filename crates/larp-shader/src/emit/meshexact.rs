@@ -93,6 +93,19 @@ pub fn mesh_exact() -> MeshExact {
     FORCE.get().unwrap_or_else(|| mesh_exact_setting().0)
 }
 
+/// Whether a mesh program whose outputs pass the 32 KiB cap even at its lane count gets
+/// lower maxima until they fit (`LARP_MESH_OUTPUT_CAP`, part of the shader cache's key,
+/// `crate::SWITCHES`): on unless `0` or `off` (`super::lower`'s `mesh_prologue`).
+pub fn mesh_output_cap() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_MESH_OUTPUT_CAP").ok().as_deref().map(str::trim),
+            Some("0" | "off")
+        )
+    })
+}
+
 /// Whether a lowering on this thread runs under [`with_mode`].
 pub(super) fn forced() -> bool {
     FORCE.get().is_some()
