@@ -1175,6 +1175,11 @@ static void start_launcher(const Kinds *k) {
            ray-tracing structures nothing builds are not dispatched; the Arc B390 hung for good right after them. */
         if (!GetEnvironmentVariableW(L"LARP_RT_UNBUILT", value, 16))
             SetEnvironmentVariableW(L"LARP_RT_UNBUILT", L"skip");
+        /* VODKA 0.7.0's guard, and this build's (on by default for Intel there): a dispatch that traces a
+           ray-tracing structure nothing has built yet is dropped. Upstream turns it on for Radeon only; on the
+           Arc B390 the GPU stopped inside Primary_GatherVBuffer_WithFar's span, as on Radeon. */
+        if (!GetEnvironmentVariableW(L"LARP_DROP_UNBUILT_RT", value, 16))
+            SetEnvironmentVariableW(L"LARP_DROP_UNBUILT_RT", L"1");
     }
     /* Diagnose=1: hardware breadcrumbs and page faults (LARP_D3D12_DRED=hw). Diagnose=2: also the program of each
        draw and dispatch, so the report names the one the GPU stopped in (LARP_D3D12_DRED=1, slower). */

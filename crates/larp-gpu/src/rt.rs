@@ -1411,9 +1411,104 @@ pub(crate) fn structure(list: &HostList, title: Option<u64>, hash: &str, view: u
         count(hash, P_BOUND_HOST);
         return Some((s.gpu, array));
     }
+    // A top level in the title's structure memory whose first build has not been recorded
+    // yet: the dispatch is dropped until it has been, not bound to the empty one (upstream
+    // 0.7.0, from vodka-rdna 48c2cb4 / SousaTrashBin 747eec1). A program that traces the empty
+    // top level there can run without end: 3592426e3e9142d8 (Primary_GatherVBuffer_WithFar) on
+    // Radeon, device removed 0x887A0006; on an Intel Arc B390 (Core Ultra X9 388H) the GPU
+    // stopped in the same barrier span, beside f22a76fcb967ee59, at the world's first frames
+    // (full DRED, 2026-12-13, LARP_RT=off: nothing is ever built). A view of an address
+    // outside that memory still gets the empty one. `LARP_DROP_UNBUILT_RT=0` binds the empty
+    // one as before.
+    if drop_unbuilt()
+        && let Some(t) = title.filter(|&t| t != 0 && in_structure_memory(t))
+    {
+        count(hash, P_DROPPED);
+        dropped_unbuilt(hash, t, "a top level in the title's structure memory not built yet");
+        return None;
+    }
     list.keep(&ready.empty);
     count(hash, P_BOUND_EMPTY);
     Some((ready.empty_gpu, pool))
+}
+
+/// Whether `at` lies in a block of the title's structure memory ([`Block`], named by its card
+/// address): a top level the title allocated, built or not.
+fn in_structure_memory(at: u64) -> bool {
+    let b = blocks();
+    b.by_gpu.range(..=at).next_back().is_some_and(|(&gpu, block)| at - gpu < block.width)
+}
+
+/// The host adapter's PCI vendor (0x10DE NVIDIA, 0x1002 AMD, 0x8086 Intel), set when the
+/// device is made ([`set_host_vendor`]); 0 before.
+static HOST_VENDOR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Notes the host adapter's vendor for [`drop_unbuilt`]'s default.
+pub(crate) fn set_host_vendor(vendor: u32) {
+    HOST_VENDOR.store(vendor, Ordering::Relaxed);
+}
+
+/// Whether dispatches over structures nothing has built are dropped: a trace of a top level
+/// still waiting for its first build, and a walk of the console's structures, which nothing
+/// builds ([`walks_unbuilt`]). GPUs whose lanes run in step (Radeon, Intel Arc) can hang in
+/// them; NVIDIA keeps upstream's empty-TLAS fallback. `LARP_DROP_UNBUILT_RT=1|0` decides;
+/// else `LARP_RT_UNBUILT=skip|run` (this fork's earlier switch); else the vendor.
+fn drop_unbuilt() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let vendor = HOST_VENDOR.load(Ordering::Relaxed);
+        let lockstep = matches!(vendor, 0x1002 | 0x8086);
+        let asked = std::env::var("LARP_DROP_UNBUILT_RT").ok();
+        let older = std::env::var("LARP_RT_UNBUILT").ok();
+        let on = drop_unbuilt_for(lockstep, asked.as_deref(), older.as_deref());
+        tracing::info!(
+            vendor = format_args!("{vendor:#06x}"),
+            "host ray tracing: dispatches over structures nothing has built are {} (LARP_DROP_UNBUILT_RT={})",
+            if on { "dropped" } else { "run" },
+            u8::from(on)
+        );
+        on
+    })
+}
+
+fn drop_unbuilt_for(lockstep: bool, asked: Option<&str>, older: Option<&str>) -> bool {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "on" | "true") => return true,
+        Some("0" | "off" | "false") => return false,
+        _ => {}
+    }
+    match older.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("skip" | "1" | "on") => true,
+        Some("run" | "0" | "off") => false,
+        _ => lockstep,
+    }
+}
+
+#[test]
+fn unbuilt_rt_guard_defaults_to_lockstep_gpus() {
+    assert!(drop_unbuilt_for(true, None, None));
+    assert!(!drop_unbuilt_for(false, None, None));
+    assert!(!drop_unbuilt_for(true, Some(" OFF "), None));
+    assert!(drop_unbuilt_for(false, Some("1"), None));
+    assert!(!drop_unbuilt_for(false, Some("invalid"), None));
+    assert!(drop_unbuilt_for(false, None, Some("skip")));
+    assert!(!drop_unbuilt_for(true, None, Some("run")));
+    assert!(!drop_unbuilt_for(true, Some("0"), Some("skip")));
+}
+
+/// A dispatch of the program `hash` dropped by [`drop_unbuilt`]'s rule: said once per program.
+fn dropped_unbuilt(hash: &str, title: u64, why: &str) {
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if !said.iter().any(|h| h == hash) {
+        said.push(hash.to_owned());
+        tracing::warn!(
+            hash,
+            title = format_args!("{title:#x}"),
+            why,
+            "host ray tracing: a dispatch over structures nothing has built is dropped (LARP_DROP_UNBUILT_RT=0 runs it)"
+        );
+    }
 }
 
 // ---- the prebuilt structures' buffers ----
@@ -2148,34 +2243,21 @@ pub(crate) fn walks_bound(hash: &str) {
     }
 }
 
-/// `LARP_RT_UNBUILT=skip`: a program whose walks read title memory where nothing builds a
-/// structure ([`walks_unbuilt`]) is not dispatched. Such a walk follows whatever is in that
-/// memory; on an Intel Arc B390 (Core Ultra X9 388H) the GPU hung for good half a second after
-/// six of them first ran, at the world's first frames. Off (`run`, the default) as upstream.
-pub(crate) fn skip_unbuilt_walks() -> bool {
-    static SKIP: OnceLock<bool> = OnceLock::new();
-    *SKIP.get_or_init(|| {
-        let skip = matches!(
-            std::env::var("LARP_RT_UNBUILT").ok().as_deref().map(str::trim),
-            Some("skip" | "1" | "on")
-        );
-        if skip {
-            tracing::info!(
-                "host ray tracing: programs that would walk the console's structures, which nothing builds, are not \
-                 dispatched (LARP_RT_UNBUILT=skip)"
-            );
-        }
-        skip
-    })
-}
-
 /// A program that reads title memory by address and traces no host structure is bound for a
 /// dispatch: one of the title's programs with a node test that is neither in the site table
 /// nor replaced, whose walks read title memory where nothing
 /// builds a structure. The first of each program is said once; diagnostics builds count the
 /// dispatches by program for the report.
-pub(crate) fn walks_unbuilt(hash: &str) {
-    {
+///
+/// False: the dispatch is dropped ([`drop_unbuilt`]). Its walks read node memory that no
+/// build ever writes in the console's layout (the host builds its own structures, and under
+/// `LARP_RT=off` nothing builds at all), and on GPUs whose lanes run in step such a walk can
+/// run without end. Its effect is lost either way: what it would have traced is not there.
+pub(crate) fn walks_unbuilt(hash: &str) -> bool {
+    let run = !drop_unbuilt();
+    if !run {
+        dropped_unbuilt(hash, 0, "its walks of the console's structures, which nothing builds");
+    } else {
         static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
         let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
         if !said.iter().any(|h| h == hash) {
@@ -2194,6 +2276,7 @@ pub(crate) fn walks_unbuilt(hash: &str) {
             None => u.push((hash.to_owned(), 1)),
         }
     }
+    run
 }
 
 /// [`walks_unbuilt`]'s dispatches since the last report: program, count.
