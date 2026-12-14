@@ -130,11 +130,8 @@ static WAITING: Mutex<std::collections::VecDeque<(u64, Arc<Pooled>)>> =
 fn grace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_ALLOCATOR_GRACE").ok().as_deref().map(str::trim) {
-            Some("1" | "on") => true,
-            Some("0" | "off") => false,
-            _ => crate::rt::host_vendor() == 0x8086,
-        };
+        let value = std::env::var("LARP_ALLOCATOR_GRACE").ok();
+        let on = crate::coreultra::intel_switch(value.as_deref(), crate::rt::host_vendor());
         tracing::info!(on, "command allocators: reset only after the submissions started before (LARP_ALLOCATOR_GRACE)");
         on
     })

@@ -286,11 +286,8 @@ fn side(layout: u32, access: u32, sync: u32, depth_unordered: bool) -> (u32, u32
 fn sync_after_texture() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_TEXTURE_SYNC_AFTER").ok().as_deref().map(str::trim) {
-            Some("1" | "on") => true,
-            Some("0" | "off") => false,
-            _ => crate::rt::host_vendor() == 0x8086,
-        };
+        let value = std::env::var("LARP_TEXTURE_SYNC_AFTER").ok();
+        let on = crate::coreultra::intel_switch(value.as_deref(), crate::rt::host_vendor());
         tracing::info!(on, "texture barriers: the title's SyncAfter NONE into a layout passed as SyncAfter ALL (LARP_TEXTURE_SYNC_AFTER)");
         on
     })
@@ -1472,6 +1469,13 @@ fn widen_sync_after(textures: &[Texture]) -> Option<Vec<Texture>> {
     if !textures.iter().any(|t| t.sync[1] == SYNC_NONE) || !sync_after_texture() {
         return None;
     }
+    let (out, changed) = widened_sync_after(textures);
+    TEXTURE_SYNC_AFTER.fetch_add(changed, std::sync::atomic::Ordering::Relaxed);
+    Some(out)
+}
+
+/// [`widen_sync_after`]'s entries, and how many it changed.
+fn widened_sync_after(textures: &[Texture]) -> (Vec<Texture>, u64) {
     let mut changed = 0u64;
     let out = textures
         .iter()
@@ -1482,7 +1486,7 @@ fn widen_sync_after(textures: &[Texture]) -> Option<Vec<Texture>> {
             // Kept in its layout before, a texture is no longer discarded (flag 1).
             let (layout_after, flags) = match (t.layout[0], t.layout[1]) {
                 (LAYOUT_UNDEFINED, LAYOUT_UNDEFINED) => return *t,
-                (before, LAYOUT_UNDEFINED) => (before, t.flags & !1),
+                (before, LAYOUT_UNDEFINED) => (before, t.flags & !BARRIER_FLAG_DISCARD),
                 (_, after) => (after, t.flags),
             };
             changed += 1;
@@ -1495,8 +1499,7 @@ fn widen_sync_after(textures: &[Texture]) -> Option<Vec<Texture>> {
             }
         })
         .collect();
-    TEXTURE_SYNC_AFTER.fetch_add(changed, std::sync::atomic::Ordering::Relaxed);
-    Some(out)
+    (out, changed)
 }
 
 /// One `Barrier` call of the global barriers `globals` and the texture
@@ -2460,6 +2463,75 @@ mod tests {
     fn sync_all_is_never_combined_with_other_scopes() {
         let (_, _, sync) = side(LAYOUT_SHADER_RESOURCE, ACCESS_SHADER_RESOURCE, SYNC_ALL | SYNC_COPY, false);
         assert_eq!(sync, SYNC_ALL);
+    }
+}
+
+/// The fork's barrier fix for Intel hosts (`crate::coreultra`): no texture leaves a barrier with
+/// SyncAfter NONE while it stays in a layout, so a use later in the same submission is legal.
+#[cfg(test)]
+mod sync_after_tests {
+    use super::*;
+
+    fn entry(sync: [u32; 2], layout: [u32; 2], flags: u32) -> Texture {
+        Texture {
+            sync,
+            access: [ACCESS_COMMON, ACCESS_COMMON],
+            layout,
+            resource: std::ptr::null_mut(),
+            sub: WHOLE,
+            flags,
+        }
+    }
+
+    #[test]
+    fn sync_after_none_into_a_layout_waits_for_everything() {
+        let (out, changed) =
+            widened_sync_after(&[entry([SYNC_ALL, SYNC_NONE], [LAYOUT_RENDER_TARGET, LAYOUT_SHADER_RESOURCE], 0)]);
+        assert_eq!(changed, 1);
+        assert_eq!(out[0].sync, [SYNC_ALL, SYNC_ALL]);
+        assert_eq!(out[0].access[1], ACCESS_COMMON);
+        assert_eq!(out[0].layout, [LAYOUT_RENDER_TARGET, LAYOUT_SHADER_RESOURCE]);
+    }
+
+    #[test]
+    fn sync_after_none_into_undefined_keeps_the_layout_and_drops_the_discard() {
+        let (out, changed) = widened_sync_after(&[entry(
+            [SYNC_ALL, SYNC_NONE],
+            [LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_UNDEFINED],
+            BARRIER_FLAG_DISCARD,
+        )]);
+        assert_eq!(changed, 1);
+        assert_eq!(out[0].layout, [LAYOUT_DEPTH_STENCIL_WRITE, LAYOUT_DEPTH_STENCIL_WRITE]);
+        assert_eq!(out[0].sync[1], SYNC_ALL);
+        assert_eq!(out[0].flags & BARRIER_FLAG_DISCARD, 0);
+    }
+
+    #[test]
+    fn other_entries_are_left_as_they_are() {
+        let kept = [
+            entry([SYNC_ALL, SYNC_ALL], [LAYOUT_COMMON, LAYOUT_RENDER_TARGET], 0),
+            entry([SYNC_NONE, SYNC_NONE], [LAYOUT_UNDEFINED, LAYOUT_UNDEFINED], 0),
+        ];
+        let (out, changed) = widened_sync_after(&kept);
+        assert_eq!(changed, 0);
+        for (a, b) in out.iter().zip(&kept) {
+            assert_eq!((a.sync, a.access, a.layout, a.flags), (b.sync, b.access, b.layout, b.flags));
+        }
+    }
+
+    #[test]
+    fn no_widened_entry_ends_in_sync_none_with_a_layout() {
+        let all = [LAYOUT_COMMON, LAYOUT_RENDER_TARGET, LAYOUT_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS, LAYOUT_UNDEFINED];
+        for before in all {
+            for after in all {
+                let (out, _) = widened_sync_after(&[entry([SYNC_ALL, SYNC_NONE], [before, after], 0)]);
+                let t = out[0];
+                assert!(
+                    t.sync[1] != SYNC_NONE || t.layout[1] == LAYOUT_UNDEFINED,
+                    "{before} -> {after} still ends with SyncAfter NONE in a layout"
+                );
+            }
+        }
     }
 }
 

@@ -1074,10 +1074,8 @@ pub(crate) fn shown_after_let_go(texture: &ID3D12Resource, slot: u32, by: &str) 
 fn retire_lag() -> u64 {
     static LAG: OnceLock<u64> = OnceLock::new();
     *LAG.get_or_init(|| {
-        let lag = std::env::var("LARP_RETIRE_LAG")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(if crate::rt::host_vendor() == 0x8086 { 32 } else { 0 });
+        let value = std::env::var("LARP_RETIRE_LAG").ok();
+        let lag = crate::coreultra::intel_count(value.as_deref(), crate::rt::host_vendor(), 32, 0);
         if lag > 0 {
             tracing::info!(lag, "retired host objects: let go only after this many more submissions have finished (LARP_RETIRE_LAG)");
         }
@@ -16203,6 +16201,7 @@ impl Host {
                     "host device: an integrated GPU (UMA); its memory is the PC's memory shared with it"
                 );
                 probe_addresses(&self.device);
+                crate::coreultra::say(crate::rt::host_vendor());
             }
             uma
         })

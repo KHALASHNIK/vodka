@@ -649,6 +649,12 @@ fn module_bytes(path: &Path) -> std::io::Result<[u8; 32]> {
     Ok(*hash.finalize().as_bytes())
 }
 
+/// Whether `key` is a runtime-only switch: the fork's Intel fixes are held to it (`crate::coreultra`).
+#[cfg(test)]
+pub(crate) fn is_runtime_only(key: &str) -> bool {
+    !affects_blobs(OsStr::new(key))
+}
+
 /// Whether the variable `key` may change what a pipeline is described as.
 fn affects_blobs(key: &OsStr) -> bool {
     let key = key.to_string_lossy().to_ascii_uppercase();

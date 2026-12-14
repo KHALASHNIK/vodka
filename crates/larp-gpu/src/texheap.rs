@@ -103,11 +103,8 @@ const KEEP_EMPTY: u32 = 4;
 fn keep_heaps() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = match std::env::var("LARP_KEEP_TEXTURE_HEAPS").ok().as_deref().map(str::trim) {
-            Some("1" | "on") => true,
-            Some("0" | "off") => false,
-            _ => crate::rt::host_vendor() == 0x8086,
-        };
+        let value = std::env::var("LARP_KEEP_TEXTURE_HEAPS").ok();
+        let on = crate::coreultra::intel_switch(value.as_deref(), crate::rt::host_vendor());
         tracing::info!(on, "placed textures: heaps that become empty are kept, never given back (LARP_KEEP_TEXTURE_HEAPS)");
         on
     })

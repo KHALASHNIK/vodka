@@ -7429,22 +7429,12 @@ impl<'a> Lower<'a> {
             // 33,280 to 35,328 bytes (65 to 69 scalars a vertex, 128 vertices).
             if super::mesh_output_cap() {
                 let scalars = |els: &[SigElement]| els.iter().map(|e| u64::from(e.cols)).sum::<u64>();
-                let (per_vertex, per_primitive) = (scalars(outputs), scalars(prims));
-                while !fits(mesh) {
-                    let shares = (
-                        per_vertex * u64::from(mesh.max_vertices),
-                        per_primitive * u64::from(mesh.max_primitives),
-                    );
-                    if shares.0 >= shares.1 && mesh.max_vertices > 32 {
-                        mesh.max_vertices = (mesh.max_vertices.next_multiple_of(32) - 32).max(32);
-                    } else if mesh.max_primitives > 32 {
-                        mesh.max_primitives = (mesh.max_primitives.next_multiple_of(32) - 32).max(32);
-                    } else if mesh.max_vertices > 32 {
-                        mesh.max_vertices = (mesh.max_vertices.next_multiple_of(32) - 32).max(32);
-                    } else {
-                        break;
-                    }
-                }
+                (mesh.max_vertices, mesh.max_primitives) = super::container::maxima_within_cap(
+                    scalars(outputs),
+                    scalars(prims),
+                    mesh.max_vertices,
+                    mesh.max_primitives,
+                );
             }
             self.s.mesh = Some(mesh);
         }

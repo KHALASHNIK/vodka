@@ -132,6 +132,36 @@ pub(crate) fn mesh_output_bytes(
     4 * (scalars(vertex) * align(max_vertices) + scalars(primitive) * align(max_primitives))
 }
 
+/// The maxima of a mesh program whose outputs, `vertex_scalars` a vertex and `primitive_scalars` a
+/// primitive, pass [`MESH_OUTPUT_LIMIT`] (as [`mesh_output_bytes`] measures them) brought within it:
+/// down by 32 at a time, the vertices' first while theirs is the larger share, never below 32. On the
+/// Arc B390 57 of 5,966 mesh programs passed it (65 to 69 scalars a vertex, 128 vertices) while
+/// indirect mesh draws faulted in the driver's own memory (`super::mesh_output_cap`).
+pub(crate) fn maxima_within_cap(
+    vertex_scalars: u64,
+    primitive_scalars: u64,
+    mut max_vertices: u32,
+    mut max_primitives: u32,
+) -> (u32, u32) {
+    let bytes = |v: u32, p: u32| {
+        4 * (vertex_scalars * u64::from(v).next_multiple_of(32) + primitive_scalars * u64::from(p).next_multiple_of(32))
+    };
+    let down = |n: u32| (n.next_multiple_of(32) - 32).max(32);
+    while bytes(max_vertices, max_primitives) > MESH_OUTPUT_LIMIT {
+        let shares = (vertex_scalars * u64::from(max_vertices), primitive_scalars * u64::from(max_primitives));
+        if shares.0 >= shares.1 && max_vertices > 32 {
+            max_vertices = down(max_vertices);
+        } else if max_primitives > 32 {
+            max_primitives = down(max_primitives);
+        } else if max_vertices > 32 {
+            max_vertices = down(max_vertices);
+        } else {
+            break;
+        }
+    }
+    (max_vertices, max_primitives)
+}
+
 /// A resource bound by register, as `PSV0` lists it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Binding {
@@ -444,6 +474,49 @@ fn md5_block(state: &mut [u32; 4], block: &[u8; 64]) {
     state[1] = state[1].wrapping_add(b);
     state[2] = state[2].wrapping_add(c);
     state[3] = state[3].wrapping_add(d);
+}
+
+#[cfg(test)]
+mod mesh_cap_tests {
+    use super::{MESH_OUTPUT_LIMIT, maxima_within_cap};
+
+    fn bytes(vs: u64, ps: u64, v: u32, p: u32) -> u64 {
+        4 * (vs * u64::from(v).next_multiple_of(32) + ps * u64::from(p).next_multiple_of(32))
+    }
+
+    #[test]
+    fn the_arc_b390_cache_programs_come_down_to_96_vertices() {
+        for scalars in 65..=69u64 {
+            assert!(bytes(scalars, 0, 128, 128) > MESH_OUTPUT_LIMIT);
+            let (v, p) = maxima_within_cap(scalars, 0, 128, 128);
+            assert_eq!((v, p), (96, 128), "{scalars} scalars a vertex");
+            assert!(bytes(scalars, 0, v, p) <= MESH_OUTPUT_LIMIT);
+        }
+    }
+
+    #[test]
+    fn programs_within_the_cap_keep_their_maxima() {
+        assert_eq!(maxima_within_cap(64, 0, 128, 128), (128, 128));
+        assert_eq!(maxima_within_cap(16, 4, 256, 256), (256, 256));
+        assert_eq!(maxima_within_cap(0, 0, 100, 100), (100, 100));
+    }
+
+    #[test]
+    fn the_larger_share_gives_way_first_and_everything_fits() {
+        let (v, p) = maxima_within_cap(8, 60, 128, 128);
+        assert_eq!(v, 128);
+        assert!(p < 128);
+        for (vs, ps, mv, mp) in [(40, 40, 128, 128), (120, 10, 128, 256), (3, 90, 64, 128), (63, 1, 128, 128)] {
+            let (v, p) = maxima_within_cap(vs, ps, mv, mp);
+            assert!(bytes(vs, ps, v, p) <= MESH_OUTPUT_LIMIT, "{vs}/{ps} at {mv}/{mp} -> {v}/{p}");
+            assert!(v <= mv && p <= mp && v >= 32 && p >= 32);
+        }
+    }
+
+    #[test]
+    fn it_stops_at_32_when_nothing_fits() {
+        assert_eq!(maxima_within_cap(400, 400, 128, 128), (32, 32));
+    }
 }
 
 #[cfg(test)]

@@ -98,12 +98,12 @@ pub fn mesh_exact() -> MeshExact {
 /// `crate::SWITCHES`): on unless `0` or `off` (`super::lower`'s `mesh_prologue`).
 pub fn mesh_output_cap() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        !matches!(
-            std::env::var("LARP_MESH_OUTPUT_CAP").ok().as_deref().map(str::trim),
-            Some("0" | "off")
-        )
-    })
+    *ON.get_or_init(|| output_cap_on(std::env::var("LARP_MESH_OUTPUT_CAP").ok().as_deref()))
+}
+
+/// [`mesh_output_cap`] for a value of `LARP_MESH_OUTPUT_CAP`: on unless `0` or `off`.
+fn output_cap_on(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), Some("0" | "off"))
 }
 
 /// Whether a lowering on this thread runs under [`with_mode`].
@@ -350,6 +350,26 @@ pub fn summary() -> Option<String> {
         ));
     }
     Some(line)
+}
+
+#[cfg(test)]
+mod output_cap_tests {
+    use super::output_cap_on;
+
+    #[test]
+    fn the_cap_is_on_unless_turned_off() {
+        assert!(output_cap_on(None));
+        assert!(output_cap_on(Some("1")));
+        assert!(output_cap_on(Some("")));
+        assert!(!output_cap_on(Some("0")));
+        assert!(!output_cap_on(Some(" off ")));
+    }
+
+    #[test]
+    fn the_cap_is_part_of_the_shader_cache_key() {
+        // A translation made with the cap off must never be served with it on.
+        assert!(crate::SWITCHES.contains(&"LARP_MESH_OUTPUT_CAP"));
+    }
 }
 
 #[cfg(test)]
