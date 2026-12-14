@@ -1094,13 +1094,31 @@ static void heal_build(void) {
         return;
     }
     if (!exists(pin)) return;
-    if (MessageBoxW(0,
-                    L"vodka.exe no longer has the Intel Core Ultra fixes: the launcher's Update button (or a new download) "
-                    L"replaced it with an upstream build. On this laptop that build crashes sooner and its interiors are darker.\n\n"
-                    L"Put the tuned build back? The other one is kept beside it as vodka.exe.upstream.",
-                    TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) {
-        heal_note(L"vodka.exe: an upstream build, kept at your choice");
-        return;
+    /* An upstream build kept once at your choice (the launcher's update to a newer VODKA, say) is not asked
+       about again while vodka.exe stays that file ([State] KeptUpstream: its size and last write). */
+    {
+        static WIN32_FIND_DATAW now;
+        static wchar_t sign[64], kept[64];
+        HANDLE h = FindFirstFileW(exe, &now);
+        sign[0] = 0;
+        if (h != INVALID_HANDLE) {
+            FindClose(h);
+            wcat_u64(sign, 64, ((u64)now.nFileSizeHigh << 32) | now.nFileSizeLow);
+            wcat(sign, 64, L":");
+            wcat_u64(sign, 64, ((u64)now.ftLastWriteTime.high << 32) | now.ftLastWriteTime.low);
+        }
+        GetPrivateProfileStringW(L"State", L"KeptUpstream", L"", kept, 64, ini_path);
+        if (sign[0] && wsame_nocase(sign, kept)) return;
+        if (MessageBoxW(0,
+                        L"vodka.exe no longer has the Intel Core Ultra fixes: the launcher's Update button (or a new "
+                        L"download) replaced it with an upstream build.\n\n"
+                        L"Yes: put the tuned build back (the other one is kept beside it as vodka.exe.upstream).\n"
+                        L"No: keep this build. You will not be asked again about this file.",
+                        TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+            WritePrivateProfileStringW(L"State", L"KeptUpstream", sign, ini_path);
+            heal_note(L"vodka.exe: an upstream build, kept at your choice (not asked again for this file)");
+            return;
+        }
     }
     wset(other, PATH_CHARS, exe);
     wcat(other, PATH_CHARS, L".upstream");
