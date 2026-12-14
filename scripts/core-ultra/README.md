@@ -104,6 +104,25 @@ If it's not smooth enough in the city, set **Upscaler mode → Balanced** first.
 
 With an **NVIDIA GPU** in the laptop, the profile only matches the resolution to a 16:10 screen (up to 2560×1600), sets texture sharpness and keeps hardware RT; press the launcher's **Apply Best RTX Setup** for DLSS, and make sure PC Setup's "GPU used by vodka.exe" is set to High performance.
 
+## Self-healing (VODKA-CoreUltra.exe 2.12)
+
+Every start puts back what an earlier fix set and something has since undone, then logs each repair in
+`%APPDATA%\app.skuza.vodka\logs\self-heal.log`:
+
+| What | Kept at | Why |
+|---|---|---|
+| `vodka.exe` | the tuned build, pinned in `pinned\` beside the helper | the launcher's Update button installs an upstream build without the Intel fixes; the helper offers the tuned one back (the other is kept as `vodka.exe.upstream`) |
+| `launcher-config.json` `rt` | `off` (`[Tuning] RayTracing=1` keeps `hardware`) | hardware ray tracing hung the Arc B390 at the world's start |
+| `lazyPipelines` | `true` (`[Tuning] LazyPipelines=0` to stop) | without it a shader rebuild held the loading screen for an hour |
+| `asyncCompute`, `gpuCrashDiagnostics` | `false` | no gain on the Arc B390; crash data costs frames (`[State] Diagnose=2` asks for it for one start) |
+| `settings.ini` `gamma` | at least 23 (`[Tuning] GammaFloor`) | interiors are near black below it while ray tracing is off; brighter in F10 stays |
+| `frame_generation`, `upscaler` | off, the profile's upscaler | frame generation ended runs in a GPU reset |
+| `draw_scale`, `crowd_density`, `traffic_density` | 80%, 75%, 75% (`[Tuning] DrawScale`, `CrowdDensity`, `TrafficDensity`; `game` leaves one alone) | the Arc B390 runs at 100% in the city |
+| `[Tuning] Env` | used for one start, then moved to `[State] LastEnv` (`[Tuning] KeepEnv=1` keeps it) | the D3D12 debug layer left on made a pipeline build six times slower |
+
+`[Tuning] SelfHeal=0` turns it all off. `VODKA-CoreUltra.exe --info` shows how many repairs the last start made.
+`build.sh` runs `selfheal_test.c` (the launcher-config edits) before it builds the program.
+
 ## Undo
 
 Nothing to undo for the cores: they only affect the launch it starts. The GPU timeout: `VODKA-CoreUltra.exe --undo-gpu-timeout`. `-BestPerformance` changes the Windows power mode (change it back in Settings → System → Power & battery). `-ApplyLaptopProfile` leaves `settings.ini.bak-<date>` and `launcher-config.json.bak-<date>` beside the originals: copy them back to undo.

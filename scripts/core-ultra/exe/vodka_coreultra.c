@@ -14,6 +14,9 @@
  *     restart), then stability level 1 (the title's compute work on the graphics queue,
  *     LARP_ONE_QUEUE=1; no visual change), then level 2 (Balanced upscaling, textures one level down);
  *     and the next run records where the GPU stopped (LARP_D3D12_DRED=hw);
+ *  3b. heals: puts back each fix something undid since (the tuned vodka.exe after the launcher's Update
+ *     button, ray tracing off, lazy pipelines, gamma, frame generation off, test switches for one start
+ *     only); every repair is logged in %APPDATA%\app.skuza.vodka\logs\self-heal.log;
  *  4. starts vodka-launcher.exe suspended, restricts it to the P- and E-cores, sets LARP_CORES=free
  *     and LARP_THIN_THREADS for it, and lets it run: vodka.exe, started when you press Play,
  *     inherits all of it. On a processor with 8 or more P-core threads it changes nothing, and a
@@ -33,6 +36,7 @@
  */
 #include <stddef.h>
 #include "topology.h"
+#include "selfheal.h"
 
 typedef void *HANDLE;
 typedef unsigned long DWORD; /* 32-bit on Windows (LLP64) */
@@ -176,6 +180,14 @@ typedef struct {
 _Static_assert(sizeof(PROCESS_MEMORY_COUNTERS_EX) == 80, "PROCESS_MEMORY_COUNTERS_EX");
 IMPORT HANDLE WINAPI OpenProcess(DWORD, BOOL, DWORD);
 IMPORT BOOL WINAPI K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS_EX *, DWORD);
+IMPORT BOOL WINAPI CopyFileW(const wchar_t *, const wchar_t *, BOOL);
+IMPORT BOOL WINAPI MoveFileExW(const wchar_t *, const wchar_t *, DWORD);
+IMPORT BOOL WINAPI CreateDirectoryW(const wchar_t *, void *);
+typedef struct {
+    WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds;
+} SYSTEMTIME_;
+IMPORT void WINAPI GetLocalTime(SYSTEMTIME_ *);
+IMPORT int WINAPI WideCharToMultiByte(unsigned, DWORD, const wchar_t *, int, char *, int, const char *, BOOL *);
 
 #define INVALID_HANDLE ((HANDLE)(long long)-1)
 #define INVALID_ATTRIBUTES 0xFFFFFFFFu
@@ -835,6 +847,271 @@ static void power_picture(void) {
     FindClose(dirs);
 }
 
+static int frame_generation_off(void); /* the profile's switches, further down */
+static int profile_xess(void);
+
+/* --- self-healing: the fixes stay fixed ----------------------------------------------------- */
+
+/* Every start puts back what an earlier fix set and something since undid: the launcher's Update button,
+   a reset in the launcher, a test switch left on, a profile script run after a crash. On this laptop each of
+   these brought an old problem back once:
+   - the launcher's Update button replaces vodka.exe with an upstream build, which has none of the Intel fixes
+     (heal_build: the tuned build is kept in pinned\ beside this program and offered back);
+   - ray tracing switched on hung the Arc B390 at the world's start, and the profile script of 2.10 switched it
+     on after a crash (launcher-config.json "rt");
+   - without lazy pipelines a shader rebuild held the game on its loading screen for an hour ("lazyPipelines");
+   - async compute and GPU crash diagnostics cost frames and changed nothing for the crash ("asyncCompute",
+     "gpuCrashDiagnostics": the Diagnose switch below asks for crash data for one start);
+   - the D3D12 debug layer left on in [Tuning] Env made the next pipeline build six times slower (Env now holds
+     for one start only: heal_env);
+   - the picture: gamma back at the title's 15 made the interiors black, and frame generation ended runs in a
+     GPU reset (heal_settings).
+   [Tuning] SelfHeal=0 turns all of it off. Each repair is a line in %APPDATA%\app.skuza.vodka\logs\self-heal.log,
+   and their count in [State] LastHeal. */
+
+static wchar_t heal_dir[PATH_CHARS]; /* %APPDATA%\app.skuza.vodka\ */
+static unsigned heals;
+
+static int heal_on(void) { return GetPrivateProfileIntW(L"Tuning", L"SelfHeal", 1, ini_path) != 0; }
+
+static int find_heal_dir(void) {
+    DWORD got = GetEnvironmentVariableW(L"APPDATA", heal_dir, PATH_CHARS - 64);
+    if (!got || got >= PATH_CHARS - 64) return 0;
+    wcat(heal_dir, PATH_CHARS, L"\\app.skuza.vodka\\");
+    return exists(heal_dir);
+}
+
+/* Plain ASCII text added to a wide string. */
+static void wcat_ascii(wchar_t *d, size_t cap, const char *s) {
+    size_t n = wlen(d);
+    while (*s && n + 1 < cap) d[n++] = (wchar_t)(unsigned char)*s++;
+    d[n] = 0;
+}
+
+static void wcat_2(wchar_t *d, size_t cap, unsigned v) {
+    wchar_t two[3];
+    two[0] = (wchar_t)(L'0' + v / 10 % 10);
+    two[1] = (wchar_t)(L'0' + v % 10);
+    two[2] = 0;
+    wcat(d, cap, two);
+}
+
+/* One line in logs\self-heal.log: the time, then what was put back and why. */
+static void heal_note(const wchar_t *what) {
+    static wchar_t line[TEXT_CHARS], path[PATH_CHARS];
+    static char bytes[3 * TEXT_CHARS];
+    SYSTEMTIME_ t;
+    HANDLE f;
+    int n;
+    DWORD put;
+    heals++;
+    if (!heal_dir[0]) return;
+    GetLocalTime(&t);
+    line[0] = 0;
+    wcat_uint(line, TEXT_CHARS, t.wYear);
+    wcat(line, TEXT_CHARS, L"-");
+    wcat_2(line, TEXT_CHARS, t.wMonth);
+    wcat(line, TEXT_CHARS, L"-");
+    wcat_2(line, TEXT_CHARS, t.wDay);
+    wcat(line, TEXT_CHARS, L" ");
+    wcat_2(line, TEXT_CHARS, t.wHour);
+    wcat(line, TEXT_CHARS, L":");
+    wcat_2(line, TEXT_CHARS, t.wMinute);
+    wcat(line, TEXT_CHARS, L"  ");
+    wcat(line, TEXT_CHARS, what);
+    wcat(line, TEXT_CHARS, L"\r\n");
+    n = WideCharToMultiByte(65001 /* UTF-8 */, 0, line, -1, bytes, (int)sizeof bytes, 0, 0);
+    if (n <= 1) return;
+    wset(path, PATH_CHARS, heal_dir);
+    wcat(path, PATH_CHARS, L"logs");
+    CreateDirectoryW(path, 0);
+    wcat(path, PATH_CHARS, L"\\self-heal.log");
+    f = CreateFileW(path, 0x4u /* FILE_APPEND_DATA */, 3, 0, 4 /* OPEN_ALWAYS */, 0x80u, 0);
+    if (f == INVALID_HANDLE) return;
+    WriteFile(f, bytes, (DWORD)(n - 1), &put, 0);
+    CloseHandle(f);
+}
+
+/* key in [picture] of the settings.ini at path set to want, unless it is so already. */
+static void heal_picture(const wchar_t *path, const wchar_t *key, const wchar_t *want, const wchar_t *why) {
+    wchar_t have[40];
+    static wchar_t what[TEXT_CHARS];
+    if (!want[0] || wsame_nocase(want, L"game")) return;
+    GetPrivateProfileStringW(L"picture", key, L"", have, 40, path);
+    if (wsame_nocase(have, want)) return;
+    WritePrivateProfileStringW(L"picture", key, want, path);
+    wset(what, TEXT_CHARS, L"settings.ini: ");
+    wcat(what, TEXT_CHARS, key);
+    wcat(what, TEXT_CHARS, L" ");
+    wcat(what, TEXT_CHARS, have[0] ? have : L"(unset)");
+    wcat(what, TEXT_CHARS, L" -> ");
+    wcat(what, TEXT_CHARS, want);
+    wcat(what, TEXT_CHARS, L": ");
+    wcat(what, TEXT_CHARS, why);
+    heal_note(what);
+}
+
+/* The picture: after power_picture, which chose the render scale for battery or charger. [Tuning] GammaFloor
+   (23), DrawScale (80%), CrowdDensity and TrafficDensity (75%); "game" leaves one alone. Gamma is a floor, so
+   a brighter picture chosen in F10 stays. */
+static void heal_settings(void) {
+    static wchar_t base[PATH_CHARS], pattern[PATH_CHARS], path[PATH_CHARS], value[16];
+    static WIN32_FIND_DATAW dir, file;
+    HANDLE dirs, one;
+    if (!heal_on() || !heal_dir[0]) return;
+    wset(base, PATH_CHARS, heal_dir);
+    wcat(base, PATH_CHARS, L"data\\");
+    wset(pattern, PATH_CHARS, base);
+    wcat(pattern, PATH_CHARS, L"*");
+    dirs = FindFirstFileW(pattern, &dir);
+    if (dirs == INVALID_HANDLE) return;
+    do {
+        unsigned floor, gamma;
+        if (!(dir.dwFileAttributes & ATTR_DIRECTORY) || dir.cFileName[0] == L'.') continue;
+        wset(path, PATH_CHARS, base);
+        wcat(path, PATH_CHARS, dir.cFileName);
+        wcat(path, PATH_CHARS, L"\\settings.ini");
+        one = FindFirstFileW(path, &file);
+        if (one == INVALID_HANDLE) continue;
+        FindClose(one);
+        floor = GetPrivateProfileIntW(L"Tuning", L"GammaFloor", 23, ini_path);
+        gamma = GetPrivateProfileIntW(L"picture", L"gamma", 15, path);
+        if (floor <= 30 && gamma < floor) {
+            value[0] = 0;
+            wcat_uint(value, 16, floor);
+            heal_picture(path, L"gamma", value,
+                         L"interiors are near black below it while ray tracing is off (raise it in F10, never lower)");
+        }
+        if (frame_generation_off())
+            heal_picture(path, L"frame_generation", L"off", L"frame generation ended runs in a GPU reset on the Arc B390");
+        heal_picture(path, L"upscaler", profile_xess() ? L"xess" : L"fsr", L"the laptop profile's upscaler");
+        GetPrivateProfileStringW(L"Tuning", L"DrawScale", L"80%", value, 16, ini_path);
+        heal_picture(path, L"draw_scale", value, L"fewer distant draws: the Arc B390 runs at 100% in the city");
+        GetPrivateProfileStringW(L"Tuning", L"CrowdDensity", L"75%", value, 16, ini_path);
+        heal_picture(path, L"crowd_density", value, L"fewer people to animate and draw");
+        GetPrivateProfileStringW(L"Tuning", L"TrafficDensity", L"75%", value, 16, ini_path);
+        heal_picture(path, L"traffic_density", value, L"fewer cars to simulate and draw");
+    } while (FindNextFileW(dirs, &dir));
+    FindClose(dirs);
+}
+
+/* launcher-config.json: the launcher's own settings. [Tuning] RayTracing=on keeps "rt" at hardware,
+   LazyPipelines=0 lets the full pipeline list load again. */
+static void heal_launcher_config(void) {
+    static char json[1 << 18], old[48];
+    static wchar_t path[PATH_CHARS], temp[PATH_CHARS], keep[PATH_CHARS], what[TEXT_CHARS];
+    static const struct {
+        const char *key;
+        const char *want;
+        const wchar_t *why;
+    } fixed[] = {
+        {"rt", "\"off\"", L"ray tracing hung the Arc B390 at the world's start (RayTracing=on keeps it)"},
+        {"lazyPipelines", "true", L"without it a shader rebuild held the loading screen for an hour"},
+        {"asyncCompute", "false", L"the title's async compute on its own queue: no gain on the Arc B390, more risk"},
+        {"gpuCrashDiagnostics", "false", L"crash data costs frames; [State] Diagnose=2 asks for it for one start"},
+    };
+    HANDLE f;
+    long long size = 0;
+    DWORD got = 0, put = 0;
+    size_t n, i;
+    int changed = 0;
+    if (!heal_on() || !heal_dir[0]) return;
+    wset(path, PATH_CHARS, heal_dir);
+    wcat(path, PATH_CHARS, L"launcher-config.json");
+    f = CreateFileW(path, 0x80000000u, 1, 0, 3, 0, 0);
+    if (f == INVALID_HANDLE) return;
+    if (!GetFileSizeEx(f, &size) || size <= 0 || size > (long long)sizeof json / 2 ||
+        !ReadFile(f, json, (DWORD)size, &got, 0) || got != (DWORD)size) {
+        CloseHandle(f);
+        return;
+    }
+    CloseHandle(f);
+    n = got;
+    for (i = 0; i < sizeof fixed / sizeof fixed[0]; i++) {
+        const char *want = fixed[i].want;
+        int r;
+        if (i == 0 && GetPrivateProfileIntW(L"Tuning", L"RayTracing", 0, ini_path)) want = "\"hardware\"";
+        if (i == 1 && !GetPrivateProfileIntW(L"Tuning", L"LazyPipelines", 1, ini_path)) continue;
+        r = sh_json_set(json, &n, sizeof json, fixed[i].key, want, old, sizeof old);
+        if (r != 1) continue;
+        changed = 1;
+        wset(what, TEXT_CHARS, L"launcher-config.json: ");
+        wcat_ascii(what, TEXT_CHARS, fixed[i].key);
+        wcat(what, TEXT_CHARS, L" ");
+        wcat_ascii(what, TEXT_CHARS, old);
+        wcat(what, TEXT_CHARS, L" -> ");
+        wcat_ascii(what, TEXT_CHARS, want);
+        wcat(what, TEXT_CHARS, L": ");
+        wcat(what, TEXT_CHARS, fixed[i].why);
+        heal_note(what);
+    }
+    if (!changed) return;
+    /* Written beside it, then moved over it: a half-written settings file would lose every setting. */
+    wset(temp, PATH_CHARS, path);
+    wcat(temp, PATH_CHARS, L".heal-new");
+    wset(keep, PATH_CHARS, path);
+    wcat(keep, PATH_CHARS, L".before-heal");
+    f = CreateFileW(temp, 0x40000000u /* GENERIC_WRITE */, 0, 0, 2 /* CREATE_ALWAYS */, 0x80u, 0);
+    if (f == INVALID_HANDLE) return;
+    if (!WriteFile(f, json, (DWORD)n, &put, 0) || put != (DWORD)n) {
+        CloseHandle(f);
+        return;
+    }
+    CloseHandle(f);
+    CopyFileW(path, keep, 0);
+    if (!MoveFileExW(temp, path, 1 /* REPLACE_EXISTING */)) heal_note(L"launcher-config.json: could not be replaced");
+}
+
+/* Whether a and b are the same file by size and last write (CopyFileW keeps the time). */
+static int same_file(const wchar_t *a, const wchar_t *b) {
+    static WIN32_FIND_DATAW x, y;
+    HANDLE h = FindFirstFileW(a, &x);
+    if (h == INVALID_HANDLE) return 0;
+    FindClose(h);
+    h = FindFirstFileW(b, &y);
+    if (h == INVALID_HANDLE) return 0;
+    FindClose(h);
+    return x.nFileSizeLow == y.nFileSizeLow && x.nFileSizeHigh == y.nFileSizeHigh &&
+           x.ftLastWriteTime.low == y.ftLastWriteTime.low && x.ftLastWriteTime.high == y.ftLastWriteTime.high;
+}
+
+/* The tuned vodka.exe (one with the Core Ultra patches) is kept in pinned\ beside this program, the newest
+   one each start. When vodka.exe has lost the patches (the launcher's Update button, a fresh download), the
+   pinned one is offered back; the other is kept as vodka.exe.upstream. */
+static void heal_build(void) {
+    static wchar_t exe[PATH_CHARS], dir[PATH_CHARS], pin[PATH_CHARS], other[PATH_CHARS];
+    if (!heal_on()) return;
+    wset(exe, PATH_CHARS, vodka_dir);
+    wcat(exe, PATH_CHARS, L"vodka.exe");
+    wset(dir, PATH_CHARS, self_dir);
+    wcat(dir, PATH_CHARS, L"pinned");
+    wset(pin, PATH_CHARS, dir);
+    wcat(pin, PATH_CHARS, L"\\vodka.exe");
+    if (patched) {
+        if (same_file(exe, pin)) return;
+        CreateDirectoryW(dir, 0);
+        if (CopyFileW(exe, pin, 0)) heal_note(L"vodka.exe: this tuned build is now the one kept in pinned\\");
+        return;
+    }
+    if (!exists(pin)) return;
+    if (MessageBoxW(0,
+                    L"vodka.exe no longer has the Intel Core Ultra fixes: the launcher's Update button (or a new download) "
+                    L"replaced it with an upstream build. On this laptop that build crashes sooner and its interiors are darker.\n\n"
+                    L"Put the tuned build back? The other one is kept beside it as vodka.exe.upstream.",
+                    TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) {
+        heal_note(L"vodka.exe: an upstream build, kept at your choice");
+        return;
+    }
+    wset(other, PATH_CHARS, exe);
+    wcat(other, PATH_CHARS, L".upstream");
+    if (MoveFileExW(exe, other, 1) && CopyFileW(pin, exe, 0)) {
+        patched = patched_build();
+        heal_note(L"vodka.exe: the tuned build put back from pinned\\ (the upstream one is vodka.exe.upstream)");
+    } else {
+        heal_note(L"vodka.exe: could not put the tuned build back");
+    }
+}
+
 /* --- GPU resets in VODKA's crash log ------------------------------------------------------- */
 
 /* The newest crashes.log under %APPDATA%\app.skuza.vodka\data\*\ (or under LARP_DATA_DIR);
@@ -1273,11 +1550,22 @@ static void start_launcher(const Kinds *k) {
         if (diagnose) SetEnvironmentVariableW(L"LARP_D3D12_DRED", diagnose >= 2 ? L"1" : L"hw");
     }
     power_picture();
+    heal_settings();
     /* [Tuning] Env=LARP_A=1;LARP_B=x: extra VODKA switches for a test run (LARP_CARD_TIMES=1 sums the GPU's time by
-       program). Only names that start with LARP_ are set; the launcher still decides its own keys. */
+       program). Only names that start with LARP_ are set; the launcher still decides its own keys. They hold for
+       this start only (moved to [State] LastEnv), unless [Tuning] KeepEnv=1: a test switch left on is how the
+       debug layer stayed on and slowed a pipeline build six times. */
     {
-        static wchar_t extra[1024];
+        static wchar_t extra[1024], copy[1024];
         DWORD n = GetPrivateProfileStringW(L"Tuning", L"Env", L"", extra, 1024, ini_path);
+        if (n && heal_on() && !GetPrivateProfileIntW(L"Tuning", L"KeepEnv", 0, ini_path)) {
+            wset(copy, 1024, extra);
+            WritePrivateProfileStringW(L"State", L"LastEnv", copy, ini_path);
+            WritePrivateProfileStringW(L"Tuning", L"Env", L"", ini_path);
+            wset(text, TEXT_CHARS, L"helper: test switches used for this start only: ");
+            wcat(text, TEXT_CHARS, copy);
+            heal_note(text);
+        }
         wchar_t *p = extra;
         while (n && *p) {
             wchar_t *end = p, *eq, saved;
@@ -1310,6 +1598,7 @@ static void start_launcher(const Kinds *k) {
     CloseHandle(pi.hProcess);
     ini_set_u64(L"State", L"LastStart", now_filetime());
     WritePrivateProfileStringW(L"State", L"Diagnose", L"0", ini_path);
+    ini_set_u64(L"State", L"LastHeal", heals);
 }
 
 static void set_level(unsigned level) {
@@ -1429,11 +1718,16 @@ void WINAPI start(void) {
         find_vodka(0);
         patched = patched_build();
         describe(text, &k);
+        wcat(text, TEXT_CHARS, heal_on() ? L"\n\nSelf-healing: on. Repairs at the last start: "
+                                         : L"\n\nSelf-healing: off ([Tuning] SelfHeal=0). Repairs at the last start: ");
+        wcat_uint(text, TEXT_CHARS, (unsigned)ini_u64(L"State", L"LastHeal"));
+        wcat(text, TEXT_CHARS, L" (logs\\self-heal.log under %APPDATA%\\app.skuza.vodka).");
         MessageBoxW(0, text, TITLE, MB_OK | MB_ICONINFORMATION);
         ExitProcess(0);
     }
     find_vodka(has_arg(line, L"--find"));
     patched = patched_build();
+    find_heal_dir();
     wset(launcher_path, PATH_CHARS, vodka_dir);
     wcat(launcher_path, PATH_CHARS, L"vodka-launcher.exe");
     if (running(L"vodka-launcher.exe") || running(L"vodka.exe"))
@@ -1476,6 +1770,9 @@ void WINAPI start(void) {
     }
 
     if (!check_memory(&k, 1)) ExitProcess(0);
+    /* After the profile and crash steps, which may have changed the launcher's settings: the fixes put back. */
+    heal_build();
+    heal_launcher_config();
     start_launcher(&k);
     ExitProcess(0);
 }

@@ -5,6 +5,10 @@ set -eu
 cd "$(dirname "$0")"
 LLVM="${LLVM:-/usr/lib/llvm-18/bin}"
 mkdir -p out
+# The self-healing edits are tested first, with the host's own compiler: a change that breaks them stops here.
+if command -v cc >/dev/null 2>&1; then
+    cc -std=c11 -Wall -Wextra -Werror -O2 selfheal_test.c -o out/selfheal_test && ./out/selfheal_test
+fi
 "$LLVM/llvm-dlltool" -m i386:x86-64 -d kernel32.def -l out/kernel32.lib
 "$LLVM/llvm-dlltool" -m i386:x86-64 -d user32.def -l out/user32.lib
 "$LLVM/llvm-dlltool" -m i386:x86-64 -d comdlg32.def -l out/comdlg32.lib

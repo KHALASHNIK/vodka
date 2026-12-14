@@ -37,3 +37,8 @@ EXPORTS
     WaitForSingleObject
     WriteFile
     WritePrivateProfileStringW
+    CopyFileW
+    MoveFileExW
+    CreateDirectoryW
+    GetLocalTime
+    WideCharToMultiByte
