@@ -1560,6 +1560,14 @@ static void start_launcher(const Kinds *k) {
             SetEnvironmentVariableW(L"LARP_HEAP_FIRST_LANE", L"1");
         if (!GetEnvironmentVariableW(L"LARP_COHERENT_VIEWS", value, 16))
             SetEnvironmentVariableW(L"LARP_COHERENT_VIEWS", L"1");
+        /* No merging of global barriers. VODKA 0.7.0's merge counts ACCESS_COMMON (0: every access) as covered by
+           any access (a & 0 == 0), so a barrier that flushes everything could be dropped beside a narrower one with
+           a wider sync; VODKA 0.7.1 fixes that test (#1320). Off, only exact duplicates go: the same barriers the
+           game asked for, a little more GPU work. A runtime switch: no shader or pipeline is made again. The game's
+           lists around the Arc B390's crash hold the same three compute programs (9146291b38ea9ce1, 764ca63daec9c616,
+           87bf9e3f2bf2f052) beside the indirect mesh draws in every run (2026-12-14). */
+        if (!GetEnvironmentVariableW(L"LARP_BARRIER_MERGE", value, 16))
+            SetEnvironmentVariableW(L"LARP_BARRIER_MERGE", L"0");
     }
     /* Diagnose=1: hardware breadcrumbs and page faults (LARP_D3D12_DRED=hw). Diagnose=2: also the program of each
        draw and dispatch, so the report names the one the GPU stopped in (LARP_D3D12_DRED=1, slower). */
