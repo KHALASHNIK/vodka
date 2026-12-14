@@ -4,7 +4,7 @@ name: Build Windows release (Core Ultra)
 # scripts/build-release.ps1, for anyone without Rust, Visual Studio Build Tools and the
 # Windows SDK set up locally.
 #
-# It runs on every push to the core-ultra-0.7.0 (or 0.6.3) branch, or from the Actions tab ("Run
+# It runs on every push to the core-ultra-0.7.1 (or 0.7.0, 0.6.3) branch, or from the Actions tab ("Run
 # workflow"). Before the long fat-LTO build it runs the same tests as upstream's Windows
 # checks, on Windows. The package is attached to the run as an artifact, and is also
 # committed (split into parts under GitHub's file-size limit) to the core-ultra-binaries
@@ -12,7 +12,7 @@ name: Build Windows release (Core Ultra)
 
 on:
   push:
-    branches: [core-ultra-0.7.0, core-ultra-0.6.3]
+    branches: [core-ultra-0.7.1, core-ultra-0.7.0, core-ultra-0.6.3]
     paths-ignore:
       - '**/*.md'
       - '.github/workflows/agility-layers.yml'
