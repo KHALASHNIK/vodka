@@ -1,2 +1,3 @@
-VODKA-CoreUltra.exe 2.13, built from scripts/core-ultra/exe on core-ultra-0.7.0 with build.sh (clang, lld-link; no C runtime).
+VODKA-CoreUltra.exe 2.14, built from scripts/core-ultra/exe on core-ultra-0.7.0 (fbc2287) with build.sh (clang, lld-link; no C runtime).
 Imports: kernel32, user32, comdlg32, advapi32, shell32 only (no network).
+2.14: LARP_BARRIER_MERGE=0 on the Arc B390 laptop unless already set.
