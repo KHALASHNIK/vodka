@@ -1294,15 +1294,24 @@ extern "system" fn copy_buffer_region(
     }
 }
 
-/// Whether one of two resources is a target in a stand-in format and the
-/// other is not ([`crate::resource::target_format`]): their texels differ
-/// in size, so the host cannot copy between them (logged once).
+/// Whether the host lays out the texels of two resources differently
+/// ([`crate::resource::texel_kind`]): a target in a stand-in format
+/// ([`crate::resource::target_format`]) or a promoted 16-bit depth texture
+/// (`crate::resource::depth16_as_32`) against one as the title has it. Their
+/// texels differ in size, so the host cannot copy between them (logged once).
 fn unlike(dst: This, src: This) -> bool {
-    let unlike = crate::resource::stands_in(dst) != crate::resource::stands_in(src);
+    let (to, from) = (crate::resource::texel_kind(dst), crate::resource::texel_kind(src));
+    let unlike = to != from;
     if unlike {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            tracing::warn!(?dst, ?src, "copies: a copy between a stand-in target and title-format texels skipped (said once)")
+            tracing::warn!(
+                ?dst,
+                ?src,
+                to,
+                from,
+                "copies: a copy between texels the host lays out differently (1: stand-in target, 2: promoted 16-bit depth) skipped (said once)"
+            )
         });
     }
     unlike
@@ -1381,6 +1390,13 @@ extern "system" fn copy_texture_region(
         return;
     };
     let Some(to) = crate::resource::host_resource(dst.resource) else {
+        // A promoted 16-bit depth texture's texels are 32-bit on the host: not
+        // the footprint the title reads back into (`crate::resource::depth16_as_32`).
+        if src.kind != FOOTPRINT && crate::resource::promoted_depth(src.resource) {
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| tracing::warn!(src = ?src.resource, "copies: a read back of a promoted 16-bit depth texture skipped (said once)"));
+            return;
+        }
         // Texture to buffer: a read back. The list copies the texels
         // into a host buffer of ours; once it has run they go to the
         // title's buffer (`HostList::defer_read_back`).

@@ -38,6 +38,21 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
     ("LARP_D3D12_DEBUG", "the D3D12 debug layer (diagnostics; changes no pipeline)"),
 ];
 
+/// The fork's Intel switches that change the host's pipelines (a depth format, a blend): on by
+/// default on an Intel host, like [`FIXES`], but not runtime-only. Switching one changes the
+/// warm manifest's identity, so the next start rebuilds the pipelines it touches. Both come
+/// from upstream larpcity/larp PR #3990.
+pub(crate) const PIPELINE_FIXES: &[(&str, &str)] = &[
+    (
+        "LARP_INTEL_DEPTH16_AS_32",
+        "16-bit depth textures, their views and pipelines made 32-bit float (D16 shadow-map page faults on Arc)",
+    ),
+    (
+        "LARP_INTEL_NOOP_BLEND",
+        "masked-off targets given a no-op blend (Intel's shader compiler crashes on discard with a zero write mask)",
+    ),
+];
+
 /// Says once, when the host starts on an Intel GPU, each of [`FIXES`] and whether a variable set it
 /// or its Intel default holds: a log then shows at a glance a fix that went missing.
 pub(crate) fn say(vendor: u32) {
@@ -46,6 +61,7 @@ pub(crate) fn say(vendor: u32) {
     }
     let list: Vec<String> = FIXES
         .iter()
+        .chain(PIPELINE_FIXES)
         .map(|(var, _)| match std::env::var(var) {
             Ok(v) => format!("{var}={}", v.trim()),
             Err(_) => format!("{var}=default"),
@@ -99,9 +115,21 @@ mod tests {
 
     #[test]
     fn every_fix_is_named_once() {
-        for (i, (var, _)) in FIXES.iter().enumerate() {
+        let all: Vec<_> = FIXES.iter().chain(PIPELINE_FIXES).collect();
+        for (i, (var, _)) in all.iter().enumerate() {
             assert!(var.starts_with("LARP_"), "{var}");
-            assert!(FIXES[i + 1..].iter().all(|(other, _)| other != var), "{var} is listed twice");
+            assert!(all[i + 1..].iter().all(|(other, _)| other != var), "{var} is listed twice");
+        }
+    }
+
+    #[test]
+    fn every_pipeline_fix_changes_the_manifest() {
+        for (var, what) in PIPELINE_FIXES {
+            assert!(
+                !crate::pipeline::manifest::is_runtime_only(var),
+                "{var} ({what}) changes the host's pipelines: it must not be runtime-only, or a \
+                 switched value would reuse pipelines made with the other"
+            );
         }
     }
 }

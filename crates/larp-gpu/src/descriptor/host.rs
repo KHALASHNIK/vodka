@@ -3494,6 +3494,23 @@ fn fits(d: &D3D12_RESOURCE_DESC, mut format: Option<&mut DXGI_FORMAT>, unordered
         format.0 = linear as i32;
     }
     let view = format.as_ref().map_or(0, |f| f.0 as u32);
+    // A view of a promoted 16-bit depth texture (R32 typeless with depth on the host,
+    // `crate::resource::depth16_as_32`) in a 16-bit format: in the 32-bit one of the
+    // same kind.
+    let view = if own == 39
+        && d.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 != 0
+        && crate::resource::depth16_as_32()
+    {
+        let mapped = crate::resource::depth_view_cast_for(view, true);
+        if mapped != view
+            && let Some(fmt) = format.as_deref_mut()
+        {
+            fmt.0 = mapped as i32;
+        }
+        mapped
+    } else {
+        view
+    };
     if view == 0 {
         return !typeless && stores(own, unordered);
     }
@@ -3635,6 +3652,9 @@ fn twin_uav(
     desc.Format.0 = match (desc.Format.0, d.Format.0) {
         (0 | 53 | 55 | 19..=21 | 44..=46, 53) => 56,
         (0 | 39 | 40 | 19..=21 | 44..=46, 39) => 41,
+        // The twin of a promoted 16-bit depth texture is R32 (`crate::resource::depth16_as_32`).
+        (53 | 55, 39) if crate::resource::depth16_as_32() => 41,
+        (f, 39) if crate::resource::depth16_as_32() => crate::resource::depth_view_cast_for(f as u32, true) as i32,
         (other, _) => other,
     };
     Some(desc)

@@ -39,6 +39,9 @@ concurrency:
 
 env:
   TARGET_CPU: ${{ inputs.target_cpu || 'pantherlake' }}
+  # The tuned builds of the release branches go to core-ultra-binaries; a build of any other
+  # branch goes to its own, so a test build never replaces the tuned one there.
+  BINARIES_BRANCH: ${{ contains(fromJSON('["core-ultra-0.7.1","core-ultra-0.7.0","core-ultra-0.6.3"]'), github.ref_name) && 'core-ultra-binaries' || format('core-ultra-binaries-{0}', github.ref_name) }}
 
 jobs:
   build:
@@ -115,7 +118,7 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Commit the package to core-ultra-binaries
+      - name: Commit the package to its binaries branch
         if: success()
         shell: pwsh
         env:
@@ -140,14 +143,14 @@ jobs:
           @("commit $env:GITHUB_SHA", "target-cpu $env:TARGET_CPU", "run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "status success") |
             Set-Content (Join-Path $out 'BUILD.txt')
           Set-Location $out
-          git init -q -b core-ultra-binaries
+          git init -q -b $env:BINARIES_BRANCH
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           git commit -q -m "vodka-win64 ($env:TARGET_CPU) for $env:GITHUB_SHA"
-          git push -q --force "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" core-ultra-binaries
+          git push -q --force "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" $env:BINARIES_BRANCH
 
-      - name: Commit the failure log to core-ultra-binaries
+      - name: Commit the failure log to its binaries branch
         if: failure()
         shell: pwsh
         env:
@@ -159,9 +162,9 @@ jobs:
           @("commit $env:GITHUB_SHA", "target-cpu $env:TARGET_CPU", "run $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID", "status failure") |
             Set-Content (Join-Path $out 'BUILD.txt')
           Set-Location $out
-          git init -q -b core-ultra-binaries
+          git init -q -b $env:BINARIES_BRANCH
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A
           git commit -q -m "failed build for $env:GITHUB_SHA"
-          git push -q --force "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" core-ultra-binaries
+          git push -q --force "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" $env:BINARIES_BRANCH

@@ -165,6 +165,34 @@ fn dual_source(t: &D3D12_RENDER_TARGET_BLEND_DESC) -> bool {
 /// with `E_INVALIDARG`. Expand shared blend descriptions so we can disable
 /// blending on those targets while preserving the other targets' settings.
 fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BLEND_DESC {
+    host_blend_for(blend, targets, intel_noop_blend())
+}
+
+/// Whether masked-off targets get a no-op blend ([`host_blend_for`]): on by default on an
+/// Intel host outside Wine; `LARP_INTEL_NOOP_BLEND=1|0` decides. It changes the host's
+/// pipelines, so it is no runtime-only switch (`crate::coreultra::PIPELINE_FIXES`).
+fn intel_noop_blend() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    let vendor = crate::rt::host_vendor();
+    if vendor == 0 {
+        return false;
+    }
+    *ON.get_or_init(|| {
+        let asked = std::env::var("LARP_INTEL_NOOP_BLEND").ok();
+        crate::coreultra::intel_switch(asked.as_deref(), vendor) && !crate::host::on_wine()
+    })
+}
+
+/// [`host_blend`] with the Intel switch given. From upstream larpcity/larp PR #3990: Intel's
+/// D3D12 shader compiler (`igc-default64.dll` 32.0.101.9175) crashes (access violation, or
+/// `0xc0000409`) compiling a pixel shader with `discard` into a pipeline where a non-integer
+/// target has `RenderTargetWriteMask == 0`: it strips the masked-off output and dereferences
+/// null. On Intel such a target gets a blend that leaves it as it is (`0 * src + 1 * dst`,
+/// every channel written), which keeps the output live without changing a pixel.
+fn host_blend_for(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY, intel: bool) -> D3D12_BLEND_DESC {
     let count = (targets.NumRenderTargets as usize).min(8);
     let per_target = blend.IndependentBlendEnable.as_bool();
     let blends = |i: usize| {
@@ -172,15 +200,46 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
             .BlendEnable
             .as_bool()
     };
+    let int_blend = (0..count).any(|i| integer_format(targets.RTFormats[i]) && blends(i));
+    let zero_mask = intel
+        && (0..count).any(|i| {
+            targets.RTFormats[i] != DXGI_FORMAT_UNKNOWN
+                && !integer_format(targets.RTFormats[i])
+                && blend.RenderTarget[if per_target { i } else { 0 }].RenderTargetWriteMask == 0
+        });
     let mut host = *blend;
-    if (0..count).any(|i| integer_format(targets.RTFormats[i]) && blends(i)) {
+    if int_blend || zero_mask {
         if !per_target {
             host.IndependentBlendEnable = true.into();
             host.RenderTarget = [blend.RenderTarget[0]; 8];
         }
-        for i in 0..count {
-            if integer_format(targets.RTFormats[i]) {
-                host.RenderTarget[i].BlendEnable = false.into();
+        if int_blend {
+            for i in 0..count {
+                if integer_format(targets.RTFormats[i]) {
+                    host.RenderTarget[i].BlendEnable = false.into();
+                }
+            }
+        }
+        if zero_mask {
+            for i in 0..count {
+                // (Not an unbound slot: the host refuses blending on a target with no format.)
+                if targets.RTFormats[i] != DXGI_FORMAT_UNKNOWN
+                    && !integer_format(targets.RTFormats[i])
+                    && host.RenderTarget[i].RenderTargetWriteMask == 0
+                {
+                    host.RenderTarget[i] = D3D12_RENDER_TARGET_BLEND_DESC {
+                        BlendEnable: true.into(),
+                        LogicOpEnable: false.into(),
+                        SrcBlend: D3D12_BLEND_ZERO,
+                        DestBlend: D3D12_BLEND_ONE,
+                        BlendOp: D3D12_BLEND_OP_ADD,
+                        SrcBlendAlpha: D3D12_BLEND_ZERO,
+                        DestBlendAlpha: D3D12_BLEND_ONE,
+                        BlendOpAlpha: D3D12_BLEND_OP_ADD,
+                        LogicOp: D3D12_LOGIC_OP_NOOP,
+                        RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+                    };
+                }
             }
         }
     } else if count == 1 && per_target && dual_source(&blend.RenderTarget[0]) {
@@ -271,7 +330,9 @@ impl GraphicsState {
                 }
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
-                    self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    // A promoted 16-bit depth format, as the depth views it draws with
+                    // (`crate::resource::depth16_as_32`): part of its description.
+                    self.depth_format = DXGI_FORMAT(crate::resource::depth_format(crate::resource::pc_format(f)) as i32);
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -1952,6 +2013,54 @@ fn root_signature(
     let mut cache = ROOT_CACHE.write().unwrap_or_else(|e| e.into_inner());
     let entry = cache.get_or_insert_with(HashMap::new).entry(key).or_insert_with(|| CachedRoot(root, bytes));
     Ok((entry.0.clone(), entry.1.clone()))
+}
+
+#[cfg(test)]
+mod noop_blend_tests {
+    use super::*;
+
+    fn two_targets() -> (D3D12_BLEND_DESC, D3D12_RT_FORMAT_ARRAY) {
+        let mut blend = D3D12_BLEND_DESC { IndependentBlendEnable: true.into(), ..Default::default() };
+        blend.RenderTarget[0].RenderTargetWriteMask = 0;
+        blend.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+        let mut targets = D3D12_RT_FORMAT_ARRAY { NumRenderTargets: 2, ..Default::default() };
+        targets.RTFormats[0] = DXGI_FORMAT(28); // R8G8B8A8_UNORM
+        targets.RTFormats[1] = DXGI_FORMAT(28);
+        (blend, targets)
+    }
+
+    #[test]
+    fn a_masked_off_target_gets_a_noop_blend_on_intel() {
+        let (blend, targets) = two_targets();
+        let intel = host_blend_for(&blend, &targets, true);
+        assert!(intel.RenderTarget[0].BlendEnable.as_bool());
+        assert_eq!(intel.RenderTarget[0].SrcBlend, D3D12_BLEND_ZERO);
+        assert_eq!(intel.RenderTarget[0].DestBlend, D3D12_BLEND_ONE);
+        assert_eq!(intel.RenderTarget[0].RenderTargetWriteMask, D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8);
+        assert!(!intel.RenderTarget[1].BlendEnable.as_bool());
+    }
+
+    #[test]
+    fn other_hosts_keep_the_mask() {
+        let (blend, targets) = two_targets();
+        let other = host_blend_for(&blend, &targets, false);
+        assert_eq!(other.RenderTarget[0].RenderTargetWriteMask, 0);
+        assert!(!other.RenderTarget[0].BlendEnable.as_bool());
+    }
+
+    #[test]
+    fn a_shared_description_is_expanded_and_unbound_slots_are_left() {
+        let mut blend = D3D12_BLEND_DESC::default();
+        blend.RenderTarget[0].RenderTargetWriteMask = 0;
+        let mut targets = D3D12_RT_FORMAT_ARRAY { NumRenderTargets: 2, ..Default::default() };
+        targets.RTFormats[0] = DXGI_FORMAT(28);
+        targets.RTFormats[1] = DXGI_FORMAT_UNKNOWN;
+        let intel = host_blend_for(&blend, &targets, true);
+        assert!(intel.IndependentBlendEnable.as_bool());
+        assert!(intel.RenderTarget[0].BlendEnable.as_bool());
+        assert!(!intel.RenderTarget[1].BlendEnable.as_bool());
+        assert_eq!(intel.RenderTarget[1].RenderTargetWriteMask, 0);
+    }
 }
 
 #[cfg(test)]
