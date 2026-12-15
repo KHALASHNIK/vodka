@@ -1,0 +1,4 @@
+commit 09ca7c60e0c967dc61ca1d1a35aa401708c0d095
+target-cpu pantherlake
+run https://github.com/KHALASHNIK/vodka/actions/runs/49532299290
+status success
