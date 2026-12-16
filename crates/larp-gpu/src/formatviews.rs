@@ -59,7 +59,10 @@ pub(crate) fn casts_for(format: u32, flags: u32, samples: u32, title: &[u32]) ->
     } else {
         Vec::new()
     };
+    let wide_depth = flags & DEPTH != 0 && crate::resource::depth16_as_32();
     for f in title.iter().map(|&f| crate::resource::pc_format(f)) {
+        // A 16-bit depth texture made 32-bit casts to the 32-bit formats.
+        let f = if wide_depth { crate::resource::depth16_view_as_32(f) } else { f };
         if f != 0 && f != format && !casts.contains(&f) {
             casts.push(f);
         }

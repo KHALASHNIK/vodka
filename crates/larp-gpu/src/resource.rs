@@ -263,6 +263,60 @@ pub(crate) fn pc_format(format: u32) -> u32 {
     }
 }
 
+/// Whether the title's 16-bit depth textures (`D16_UNORM` 55, `R16_TYPELESS`
+/// 53 with the depth flag) are 32-bit on the host (`D32_FLOAT` 40,
+/// `R32_TYPELESS` 39), with their views, clear values, colour twins and the
+/// pipelines that draw to them. On by default on Intel Arc, where 16-bit
+/// depth arrays (the title's shadow maps) page-fault the GPU (larpcity/larp
+/// #3990, Arc B580, Xe2); `LARP_INTEL_DEPTH16_AS_32=0|1` decides. Asked
+/// before the host device exists it answers from the switch alone and is
+/// asked again later.
+pub(crate) fn depth16_as_32() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    let value = std::env::var("LARP_INTEL_DEPTH16_AS_32").ok();
+    let vendor = crate::rt::host_vendor();
+    if vendor == 0 {
+        return crate::coreultra::intel_switch(value.as_deref(), 0);
+    }
+    *ON.get_or_init(|| {
+        let on = crate::coreultra::intel_switch(value.as_deref(), vendor);
+        tracing::info!(on, vendor, "depth: 16-bit depth textures are 32-bit on the host (LARP_INTEL_DEPTH16_AS_32)");
+        on
+    })
+}
+
+/// [`depth16_as_32`]'s mapping of a depth texture's format, the title's
+/// and the host's alike: R16 typeless to R32 typeless, D16 to D32 float.
+pub(crate) fn depth_format_for(format: u32, on: bool) -> u32 {
+    match format {
+        53 if on => 39,
+        55 if on => 40,
+        other => other,
+    }
+}
+
+/// The format of a depth view, a depth pipeline or a depth clear value for
+/// the title's `format` ([`depth16_as_32`]).
+pub(crate) fn depth_format(format: u32) -> u32 {
+    if format == 55 { depth_format_for(format, depth16_as_32()) } else { format }
+}
+
+/// [`depth16_as_32`]'s mapping of a view (or castable) format of a 16-bit
+/// depth texture made 32-bit: R16 float and UNORM read as R32 float, R16
+/// UINT as R32 UINT, the typeless and depth formats as their R32 ones.
+pub(crate) fn depth16_view_as_32(format: u32) -> u32 {
+    match format {
+        53 => 39,
+        54 | 56 => 41,
+        55 => 40,
+        57 => 42,
+        other => other,
+    }
+}
+
 /// The format of a texture the host GPU renders to or writes as unordered
 /// access, for the title's `format`. The console's GPU does both with the
 /// 16-bit colour formats B5G5R5A1 (86) and B4G4R4A4 (115), and
@@ -330,7 +384,15 @@ pub(crate) fn stands_in(this: This) -> bool {
     if this.is_null() {
         return false;
     }
-    let own = pc_format(resource(this).desc.format);
+    let desc = resource(this).desc;
+    let own = pc_format(desc.format);
+    // A 16-bit depth texture made 32-bit ([`depth16_as_32`]): its texels are
+    // twice as wide as the title's.
+    if desc.flags & 2 != 0 && matches!(own, 53 | 55) && depth16_as_32() {
+        return host_resource(this)
+            // SAFETY: a live resource.
+            .is_some_and(|host| matches!(unsafe { host.GetDesc() }.Format.0 as u32, 39 | 40));
+    }
     target_format(own) != own
         && host_resource(this)
             // SAFETY: a live resource.
@@ -471,6 +533,8 @@ fn twin_texture(
     const WITH_STENCIL: [u32; 2] = [19, 44];
     const R8_TYPELESS: u32 = 60;
     let typeless = family(pc_format(desc.format));
+    // A 16-bit depth texture made 32-bit has a 32-bit twin ([`depth16_as_32`]).
+    let typeless = if typeless == 53 && depth16_as_32() { 39 } else { typeless };
     let stencil = WITH_STENCIL.contains(&typeless);
     if !(stencil || ONE_PLANE.contains(&typeless)) || desc.sample_count > 1 {
         TWINS[1].fetch_add(1, Relaxed);
@@ -629,7 +693,10 @@ pub(crate) const SRGB: [(u32, u32); 3] = [(29, 28), (91, 87), (93, 88)];
 pub(crate) fn view_format(this: This) -> Option<u32> {
     // First: a view of no resource (a typed null view) has none.
     let host = host_resource(this)?;
-    let own = pc_format(resource(this).desc.format);
+    let desc = resource(this).desc;
+    let own = pc_format(desc.format);
+    // A 16-bit depth texture made 32-bit is viewed in D32 float ([`depth16_as_32`]).
+    let own = if desc.flags & 2 != 0 && depth16_as_32() && matches!(own, 53 | 55) { 40 } else { own };
     // SAFETY: a live resource.
     let format = unsafe { host.GetDesc() }.Format.0 as u32;
     // A stand-in target is typed.
@@ -2217,6 +2284,9 @@ fn host_desc(desc: &ResourceDesc) -> ResourceDesc {
     if d.flags & (TARGET | UNORDERED) != 0 {
         d.format = target_format(d.format);
     }
+    if d.flags & DEPTH != 0 {
+        d.format = depth_format_for(d.format, depth16_as_32());
+    }
     const DENY_SHADER_RESOURCE: u32 = 8;
     if d.flags & DENY_SHADER_RESOURCE == 0
         && let Some(&(_, typeless)) = DEPTH_FORMATS.iter().find(|&&(f, _)| f == d.format)
@@ -2272,6 +2342,9 @@ fn host_texture(
         value[0] = pc_format(value[0]);
         if d.flags & (TARGET | UNORDERED) != 0 {
             value[0] = target_format(value[0]);
+        }
+        if d.flags & DEPTH != 0 {
+            value[0] = depth_format(value[0]);
         }
         value
     });
@@ -3622,6 +3695,41 @@ mod placed_mip_tests {
                 (host.Width, host.Height, host.MipLevels),
                 (8, (height >> 3).max(1), 4)
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod depth16_tests {
+    use super::*;
+
+    #[test]
+    fn depth16_textures_map_to_32_bit_only_when_on() {
+        assert_eq!(depth_format_for(53, true), 39); // R16 typeless: R32 typeless
+        assert_eq!(depth_format_for(55, true), 40); // D16: D32 float
+        assert_eq!(depth_format_for(40, true), 40);
+        assert_eq!(depth_format_for(45, true), 45); // D24S8 stays
+        assert_eq!(depth_format_for(20, true), 20); // D32S8X24 stays
+        assert_eq!(depth_format_for(53, false), 53);
+        assert_eq!(depth_format_for(55, false), 55);
+    }
+
+    #[test]
+    fn depth16_views_read_as_32_bit_of_their_kind() {
+        assert_eq!(depth16_view_as_32(56), 41); // R16 UNORM: R32 float
+        assert_eq!(depth16_view_as_32(54), 41); // R16 float: R32 float
+        assert_eq!(depth16_view_as_32(57), 42); // R16 UINT: R32 UINT
+        assert_eq!(depth16_view_as_32(55), 40);
+        assert_eq!(depth16_view_as_32(53), 39);
+        assert_eq!(depth16_view_as_32(28), 28); // anything else stays
+    }
+
+    #[test]
+    fn depth16_switch_is_off_without_a_device_unless_asked() {
+        // No host device in tests: vendor 0, so only `LARP_INTEL_DEPTH16_AS_32=1` turns it on.
+        if std::env::var_os("LARP_INTEL_DEPTH16_AS_32").is_none() {
+            assert!(!depth16_as_32());
+            assert_eq!(depth_format(55), 55);
         }
     }
 }

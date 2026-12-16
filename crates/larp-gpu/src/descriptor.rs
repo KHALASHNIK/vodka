@@ -427,6 +427,8 @@ impl RtvRecord {
         };
         // A target or depth view: of a target, in its stand-in format.
         words[0] = crate::resource::target_format(crate::resource::pc_format(words[0]));
+        // A depth view of a 16-bit depth texture made 32-bit (`crate::resource::depth16_as_32`).
+        words[0] = crate::resource::depth_format(words[0]);
         // SAFETY: both host view descriptions are 24 bytes in this layout.
         Some(unsafe { (&raw const words).cast::<T>().read_unaligned() })
     }

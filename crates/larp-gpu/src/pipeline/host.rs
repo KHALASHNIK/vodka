@@ -165,6 +165,63 @@ fn dual_source(t: &D3D12_RENDER_TARGET_BLEND_DESC) -> bool {
 /// with `E_INVALIDARG`. Expand shared blend descriptions so we can disable
 /// blending on those targets while preserving the other targets' settings.
 fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BLEND_DESC {
+    let host = host_blend_title(blend, targets);
+    if intel_zero_mask_blend() { live_masked_targets(&host, targets) } else { host }
+}
+
+/// Whether masked-off colour targets get a blend that keeps what they hold
+/// ([`live_masked_targets`]). On by default on Intel Arc: its shader
+/// compiler (IGC, driver 32.0.101.9175) crashed compiling a pixel shader
+/// that discards into a pipeline with a colour target whose write mask is 0
+/// (larpcity/larp #3990). `LARP_INTEL_ZERO_MASK_BLEND=0|1` decides.
+fn intel_zero_mask_blend() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let vendor = crate::rt::host_vendor();
+    let value = std::env::var("LARP_INTEL_ZERO_MASK_BLEND").ok();
+    if vendor == 0 {
+        return crate::coreultra::intel_switch(value.as_deref(), 0);
+    }
+    *ON.get_or_init(|| crate::coreultra::intel_switch(value.as_deref(), vendor))
+}
+
+/// Each non-integer colour target with write mask 0 drawn with the blend
+/// `0 * source + 1 * destination` and every channel written: the same
+/// pixels (the target keeps what it holds), with every output still live.
+fn live_masked_targets(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BLEND_DESC {
+    let count = (targets.NumRenderTargets as usize).min(8);
+    let per_target = blend.IndependentBlendEnable.as_bool();
+    let masked = |i: usize| {
+        !integer_format(targets.RTFormats[i])
+            && targets.RTFormats[i] != DXGI_FORMAT_UNKNOWN
+            && blend.RenderTarget[if per_target { i } else { 0 }].RenderTargetWriteMask == 0
+    };
+    if !(0..count).any(masked) {
+        return *blend;
+    }
+    let mut host = *blend;
+    if !per_target {
+        host.IndependentBlendEnable = true.into();
+        host.RenderTarget = [blend.RenderTarget[0]; 8];
+    }
+    for i in (0..count).filter(|&i| masked(i)) {
+        host.RenderTarget[i] = D3D12_RENDER_TARGET_BLEND_DESC {
+            BlendEnable: true.into(),
+            LogicOpEnable: false.into(),
+            SrcBlend: D3D12_BLEND_ZERO,
+            DestBlend: D3D12_BLEND_ONE,
+            BlendOp: D3D12_BLEND_OP_ADD,
+            SrcBlendAlpha: D3D12_BLEND_ZERO,
+            DestBlendAlpha: D3D12_BLEND_ONE,
+            BlendOpAlpha: D3D12_BLEND_OP_ADD,
+            LogicOp: D3D12_LOGIC_OP_NOOP,
+            RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        };
+    }
+    host
+}
+
+/// [`host_blend`] without the Intel workaround: the title's blend as the host takes it.
+fn host_blend_title(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BLEND_DESC {
     let count = (targets.NumRenderTargets as usize).min(8);
     let per_target = blend.IndependentBlendEnable.as_bool();
     let blends = |i: usize| {
@@ -271,7 +328,8 @@ impl GraphicsState {
                 }
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
-                    self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    // A 16-bit depth format is 32-bit where its textures are (`crate::resource::depth16_as_32`).
+                    self.depth_format = DXGI_FORMAT(crate::resource::depth_format(crate::resource::pc_format(f)) as i32);
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -1957,6 +2015,46 @@ fn root_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intel_masked_targets_keep_their_pixels_with_live_outputs() {
+        let mut blend = D3D12_BLEND_DESC::default();
+        blend.IndependentBlendEnable = true.into();
+        blend.RenderTarget[0].RenderTargetWriteMask = 0;
+        blend.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+        blend.RenderTarget[2].RenderTargetWriteMask = 0;
+        let mut targets = D3D12_RT_FORMAT_ARRAY { NumRenderTargets: 3, ..Default::default() };
+        targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        targets.RTFormats[1] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        targets.RTFormats[2] = DXGI_FORMAT_R8_UINT;
+        let host = live_masked_targets(&blend, &targets);
+        let t = host.RenderTarget[0];
+        assert!(t.BlendEnable.as_bool());
+        assert_eq!((t.SrcBlend, t.DestBlend, t.BlendOp), (D3D12_BLEND_ZERO, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD));
+        assert_eq!((t.SrcBlendAlpha, t.DestBlendAlpha), (D3D12_BLEND_ZERO, D3D12_BLEND_ONE));
+        assert_eq!(t.RenderTargetWriteMask, D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8);
+        // A written target and an integer target are as the title made them.
+        assert_eq!(host.RenderTarget[1], blend.RenderTarget[1]);
+        assert_eq!(host.RenderTarget[2], blend.RenderTarget[2]);
+        // Nothing masked: unchanged.
+        let mut all = D3D12_BLEND_DESC::default();
+        all.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8;
+        assert_eq!(live_masked_targets(&all, &targets), all);
+    }
+
+    #[test]
+    fn intel_masked_shared_blend_is_expanded_per_target() {
+        let mut blend = D3D12_BLEND_DESC::default();
+        blend.RenderTarget[0].RenderTargetWriteMask = 0;
+        let mut targets = D3D12_RT_FORMAT_ARRAY { NumRenderTargets: 2, ..Default::default() };
+        targets.RTFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        targets.RTFormats[1] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        let host = live_masked_targets(&blend, &targets);
+        assert!(host.IndependentBlendEnable.as_bool());
+        assert!(host.RenderTarget[0].BlendEnable.as_bool() && host.RenderTarget[1].BlendEnable.as_bool());
+        // Not on Intel (no host device in tests): the title's blend.
+        assert_eq!(host_blend(&blend, &targets), host_blend_title(&blend, &targets));
+    }
 
     // hodenbaer's #1498 controls for TokyoMkt's #1043 (CGBJ/VIctory).
     #[test]
