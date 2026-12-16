@@ -12,7 +12,7 @@ name: Build Windows release (Core Ultra)
 
 on:
   push:
-    branches: [core-ultra-0.7.1, core-ultra-0.7.0, core-ultra-0.6.3]
+    branches: [core-ultra-0.7.6, core-ultra-0.7.1, core-ultra-0.7.0, core-ultra-0.6.3]
     paths-ignore:
       - '**/*.md'
       - '.github/workflows/agility-layers.yml'
