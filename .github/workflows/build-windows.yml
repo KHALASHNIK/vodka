@@ -75,6 +75,13 @@ jobs:
         run: |
           $logs = Join-Path $env:RUNNER_TEMP 'logs'
           New-Item -ItemType Directory -Force $logs | Out-Null
+          # The runner's TEMP names its profile by its 8.3 short name (C:\Users\RUNNER~1\...),
+          # which upstream's NGX model path checks (dlss::nr::runtime tests) refuse as a
+          # redirect. Tests write under the runner's own temp folder, a plain long path.
+          $tests_temp = Join-Path $env:RUNNER_TEMP 'tests-temp'
+          New-Item -ItemType Directory -Force $tests_temp | Out-Null
+          $env:TEMP = $tests_temp
+          $env:TMP = $tests_temp
           $ErrorActionPreference = 'Continue'
           cargo test --locked --lib -p larp-core *>&1 | Tee-Object -FilePath (Join-Path $logs 'tests.log')
           if ($LASTEXITCODE -ne 0) { throw "larp-core tests failed ($LASTEXITCODE)" }
