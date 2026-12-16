@@ -455,7 +455,16 @@ pub(crate) fn stands_in(this: This) -> bool {
     if this.is_null() {
         return false;
     }
-    let own = pc_format(resource(this).desc.format);
+    let desc = resource(this).desc;
+    let own = pc_format(desc.format);
+    // A 16-bit depth texture made 32-bit ([`depth16_as_32`]): its texels are
+    // twice as wide as the title's, so copies between it and 16-bit texels
+    // are skipped like a stand-in target's, not handed to the GPU.
+    if desc.flags & 2 != 0 && matches!(own, 53 | 55) && depth16_as_32() {
+        return host_resource(this)
+            // SAFETY: a live resource.
+            .is_some_and(|host| matches!(unsafe { host.GetDesc() }.Format.0 as u32, 39 | 40));
+    }
     target_format(own) != own
         && host_resource(this)
             // SAFETY: a live resource.
