@@ -108,10 +108,6 @@ pub struct LaunchOptions {
     pub allow_tearing: bool,
     pub vsync: bool,
     pub async_compute: bool,
-    /// Which cores the game's threads run on (`LARP_CORES`): `auto` (the
-    /// layer's choice: the P-cores, with the E-cores beside them on chips
-    /// with few P-cores), `fastest` (P-cores only) or `free` (Windows decides).
-    pub cpu_placement: String,
     pub weather_fix: bool,
     /// Restore missing rainfall during free roam.
     pub rain_fix: bool,
@@ -155,7 +151,6 @@ impl Default for LaunchOptions {
             allow_tearing: true,
             vsync: false,
             async_compute: true,
-            cpu_placement: "auto".into(),
             weather_fix: false,
             rain_fix: false,
             gpu_crash_diagnostics: false,

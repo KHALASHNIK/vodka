@@ -82,6 +82,7 @@ fn empty_config_has_the_windows_wire_defaults() {
             "streamBudget": null, "cardBudget": null, "keptMipsMb": null,
             "ultimateEdition": false, "viceCityPack": false,
             "dlssPreset": "default", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
+            "mipBiasMode": "off",
             "subrenderWorkers": 0, "lazyPipelines": false, "prepareMode": "full",
             "perfOverlay": false, "hidePipelineBanner": false, "autoMinimize": true,
             "gameLanguage": "auto", "ultrawide": false, "disableNativeMods": false,
@@ -232,7 +233,8 @@ fn migration_prefers_legacy_sibling_and_persists_repairs() {
         assert_eq!(loaded.paths.larp_exe, old.join("vodka.exe"));
         assert_eq!(loaded.language, "auto");
         assert_eq!(loaded.launch.game_language, "auto");
-        assert_eq!(loaded.launch.rt, "hardware");
+        // The Core Ultra build keeps "off" (rays against an empty TLAS): ray tracing hangs its Arc B390.
+        assert_eq!(loaded.launch.rt, "off");
         assert_eq!(loaded.launch.console, "series-x");
         assert_eq!(loaded.launch.ds_input, config::PlayStationInput::Native);
         assert_eq!(loaded.launch.subrender_workers, clamped);
@@ -264,7 +266,8 @@ fn unknown_json_survives_a_clean_read_but_is_dropped_on_rewrite() {
     for object in [&json, &json["launch"], &json["paths"], &json["theme"]] {
         assert!(object.get("future").is_none());
     }
-    input["launch"]["rt"] = json!("off");
+    // A legacy value the load repairs (the Core Ultra build keeps "off" as it is).
+    input["launch"]["rt"] = json!("software");
     fs::write(&file, input.to_string()).unwrap();
     assert_eq!(Config::load(root).unwrap(), config);
     assert_eq!(fs::read(&file).unwrap(), saved);
