@@ -243,28 +243,6 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
-    key: 'mipBiasMode',
-    label: 'Texture Sharpness with Upscaler',
-    description: 'Keeps textures sharp while the upscaler renders below the output resolution. The stronger setting can shimmer.',
-    control: 'select',
-    choices: [
-      ['off', 'Off'],
-      ['auto-soft', 'Matched'],
-      ['auto', 'Strong'],
-    ],
-  },
-  {
-    key: 'cpuPlacement',
-    label: 'CPU Core Placement',
-    description: 'Which processor cores run the game. Auto adds the E-cores on chips with few P-cores and avoids low-power cores.',
-    control: 'select',
-    choices: [
-      ['auto', 'Auto'],
-      ['fastest', 'P-cores only'],
-      ['free', 'Windows decides'],
-    ],
-  },
-  {
     key: 'lazyPipelines',
     label: 'Lazy Pipeline Compilation',
     description: 'Loads faster but new areas may stutter the first time.',
