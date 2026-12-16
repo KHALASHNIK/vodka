@@ -284,6 +284,15 @@ fn build() -> &'static [u8; 32] {
         // And whether the host is NVIDIA's, whose graphics stages read user
         // data at rows the driver cannot know (`larp_shader::emit::USER_ZERO`).
         hash.update(&[u8::from(larp_shader::emit::host_nvidia())]);
+        // And, on an Intel host under Windows only (so every other host's key
+        // stays as it was), that it is one and the translator's Intel forms
+        // that are on (`larp_shader::emit::intel_forms`, Core Ultra fork from
+        // larpcity/larp #6591): a translation made for another host, or with
+        // another form, must not be served.
+        if larp_shader::emit::host_is_intel() || larp_shader::emit::intel_forms() != 0 {
+            hash.update(b"intel");
+            hash.update(&[u8::from(larp_shader::emit::host_is_intel()), larp_shader::emit::intel_forms()]);
+        }
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.

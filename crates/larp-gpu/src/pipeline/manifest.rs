@@ -146,6 +146,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_KEEP_TEXTURE_HEAPS",
     "LARP_RETIRE_LAG",
     "LARP_CLAMP_MESH",
+    // A barrier recorded ahead of two compute dispatches (Core Ultra fork, larp #6591).
+    "LARP_EXPOSURE_WAIT",
+    // Which pipeline a list has bound between the title's work (Core Ultra fork, larp #6591).
+    "LARP_MESH_REST",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",

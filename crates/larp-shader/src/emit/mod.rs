@@ -135,6 +135,10 @@ pub use sampler::StaticSampler;
 pub use lower::{host_float_bits, host_max_wave, host_uses_wave32, set_host_max_wave, host_nvidia, set_host_nvidia};
 pub use lower::{bvh_fences_enabled, coherent_views_enabled, heap_first_lane_enabled, host_is_amd, set_host_amd};
 pub use lower::{host_is_rdna2, set_host_rdna2};
+pub use lower::{
+    INTEL_COMMITTED_GUARD, INTEL_FORM_SWITCHES, INTEL_LDS_WAVE_FENCE, group_sync_reached_only, host_is_intel,
+    intel_forms, lds_wave_fence_on, set_host_intel,
+};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
@@ -652,12 +656,44 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
 
 /// Whether killed pixels leave at the kill rather than go on with their quad: on AMD hosts,
 /// where the other form lost the device seconds into the world (larp #353, #430; why AMD's
-/// driver faults on it is not known). `LARP_NO_LIVE_QUADS`: `1` on, `0` off.
+/// driver faults on it is not known), and on Intel hosts under Windows
+/// ([`lower::host_is_intel`]), where Intel's compiler (`igc-default64.dll`) read a null pointer
+/// in `CreatePipelineState` of mesh and pixel pipelines and the process ended (an Arc B580,
+/// larpcity/larp #2246; with every program in this form all 22,867 pipelines were made, #6591).
+/// `LARP_NO_LIVE_QUADS`: `1` on, `0` off.
 pub fn no_live_quads() -> bool {
-    match std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref().map(str::trim) {
+    no_live_quads_for(
+        std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref(),
+        lower::host_is_amd(),
+        lower::host_is_intel(),
+    )
+}
+
+/// [`no_live_quads`] of a value of `LARP_NO_LIVE_QUADS` on a host by its vendor (`intel`: an
+/// Intel card under Windows, as [`lower::set_host_intel`] is told).
+fn no_live_quads_for(value: Option<&str>, amd: bool, intel: bool) -> bool {
+    match value.map(str::trim) {
         Some("1") => true,
         Some("0") => false,
-        _ => lower::host_is_amd(),
+        _ => amd || intel,
+    }
+}
+
+#[cfg(test)]
+mod no_live_quads_intel_tests {
+    use super::no_live_quads_for;
+
+    /// Unset, the form is on for AMD and Intel hosts and off on another (NVIDIA); `0` and `1`
+    /// win on every host.
+    #[test]
+    fn intel_takes_the_form_by_default_and_the_switch_wins() {
+        // (amd, intel, unset)
+        for (amd, intel, unset) in [(false, false, false), (true, false, true), (false, true, true)] {
+            assert_eq!(no_live_quads_for(None, amd, intel), unset, "amd={amd} intel={intel}");
+            assert_eq!(no_live_quads_for(Some(" "), amd, intel), unset, "amd={amd} intel={intel}");
+            assert!(no_live_quads_for(Some("1"), amd, intel));
+            assert!(!no_live_quads_for(Some("0"), amd, intel));
+        }
     }
 }
 

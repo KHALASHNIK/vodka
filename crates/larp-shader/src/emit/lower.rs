@@ -354,6 +354,10 @@ pub(crate) struct Lowered {
     pub slot_views: Vec<(u8, u32)>,
     /// See [`super::HostShader::lds_meetings`].
     pub lds_meetings: [u32; 2],
+    /// Shared-memory fences emitted before LDS accesses of an unsplit compute wave
+    /// ([`lds_wave_fence_on`]). For tests: nothing else reads it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub lds_fences: u32,
     pub user_data: Vec<UserData>,
     pub samplers: Vec<[u32; 4]>,
     /// The wave size the shader requires of the host, if any.
@@ -1138,6 +1142,12 @@ struct Lower<'a> {
     flat: Option<V>,
     /// Mesh: IR blocks whose `s_barrier` is left out.
     no_barrier: HashSet<usize>,
+    /// IR blocks whose `s_barrier` keeps its fences and does not wait for the group
+    /// ([`group_sync_reached_only`]).
+    fence_only: HashSet<usize>,
+    /// Shared-memory fences emitted before LDS accesses of an unsplit compute wave
+    /// ([`lds_wave_fence_on`]).
+    lds_fences: u32,
     /// A group barrier before every LDS access (a console wave run as two host waves), but where
     /// `lds_left` leaves it out.
     split_lds: bool,
@@ -2669,7 +2679,13 @@ fn lds_use(inst: &Inst) -> LdsUse {
 /// every block, which then holds all the accesses). `meet`: [`lds_meetings`]. The program's
 /// `s_barrier` in such a block counts as a meeting kept; the barriers the lowering adds for its
 /// own dwords (`group_sync`) do not count.
-fn lds_left_out(p: &Program, st: &Structured, all: &[bool], meet: Option<&[Meetings]>) -> LdsLeft {
+fn lds_left_out(
+    p: &Program,
+    st: &Structured,
+    all: &[bool],
+    meet: Option<&[Meetings]>,
+    fence_only: &HashSet<usize>,
+) -> LdsLeft {
     let n = p.blocks.len().min(st.exits.len()).min(all.len());
     let none = Meetings::default();
     let meet_at = |b: usize| meet.map_or(none, |m| m.get(b).copied().unwrap_or(none));
@@ -2709,7 +2725,8 @@ fn lds_left_out(p: &Program, st: &Structured, all: &[bool], meet: Option<&[Meeti
                     }
                     dirty = false;
                 }
-                LdsUse::Barrier if lowered && all[b] => dirty = false,
+                // (one that keeps its fences only, [`fence_only_barriers`], is no meeting)
+                LdsUse::Barrier if lowered && all[b] && !fence_only.contains(&b) => dirty = false,
                 _ => {}
             }
         }
@@ -2871,6 +2888,158 @@ pub fn set_host_amd(on: bool) {
 /// Whether [`set_host_amd`] said the host GPU is AMD's.
 pub fn host_is_amd() -> bool {
     HOST_IS_AMD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static HOST_IS_INTEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the translator whether the host GPU is an Intel card under Windows (`VendorId ==
+/// 0x8086`, not under Wine, where the programs go to vkd3d-proton and ANV): the Intel forms
+/// below ([`intel_forms`]) and the `LARP_NO_LIVE_QUADS` default (`super::live_quads_host`)
+/// follow it. Any Intel adapter counts, the Core Ultra's integrated Arc (Arc B390, Panther Lake)
+/// as much as a B580: larpcity/larp #6591 gates these forms on the vendor too.
+pub fn set_host_intel(on: bool) {
+    HOST_IS_INTEL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: override [`host_is_intel`].
+    pub(crate) static TEST_HOST_INTEL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether [`set_host_intel`] said the host GPU is an Intel card under Windows.
+pub fn host_is_intel() -> bool {
+    #[cfg(test)]
+    if let Some(intel) = TEST_HOST_INTEL.get() {
+        return intel;
+    }
+    HOST_IS_INTEL.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The forms of a translation that are for an Intel card under Windows only (Intel's driver and
+/// its compiler `igc-default64.dll`), one bit each, from larpcity/larp #6591. Every other host
+/// has none, and its translations are what they were without them.
+pub const INTEL_COMMITTED_GUARD: u8 = 1;
+// (bit 2 is larpcity/larp's `LARP_TABLE_ATOMICS`, typed atomics through descriptor tables'
+// views, which needs its host table of strides kept for every slot; not ported)
+/// See [`lds_wave_fence_on`].
+pub const INTEL_LDS_WAVE_FENCE: u8 = 4;
+
+/// What is asked of an Intel form by its variable: `1`, `on`, `true` on whatever the host;
+/// `0`, `off`, `false` off; unset (or anything else) by the host.
+fn intel_form_asked(value: Option<&str>) -> Option<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true") => Some(true),
+        Some("0" | "off" | "false") => Some(false),
+        _ => None,
+    }
+}
+
+/// An Intel form as it comes out: as `asked`, else on an Intel card under Windows.
+fn intel_form_for(asked: Option<bool>, intel: bool) -> bool {
+    asked.unwrap_or(intel)
+}
+
+/// The variables of the Intel forms, by bit: part of the translation cache's key through
+/// [`intel_forms`] and `crate::SWITCHES`.
+pub const INTEL_FORM_SWITCHES: [(u8, &str); 2] =
+    [(INTEL_COMMITTED_GUARD, "LARP_COMMITTED_GUARD"), (INTEL_LDS_WAVE_FENCE, "LARP_LDS_WAVE_FENCE")];
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`intel_forms`] as given, whatever the host and the
+    /// environment say.
+    pub(crate) static TEST_INTEL_FORMS: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
+}
+
+/// The Intel forms that are on (`INTEL_*` bits): 0 on any host that is not an Intel card under
+/// Windows unless a form's variable asks for it. Part of the translation cache's key (`larp-gpu`
+/// `shader_cache`). The variables are read once; the host is asked at each call (it is told when
+/// the device is made, before any translation).
+pub fn intel_forms() -> u8 {
+    #[cfg(test)]
+    if let Some(forms) = TEST_INTEL_FORMS.get() {
+        return forms;
+    }
+    static ASKED: std::sync::OnceLock<[Option<bool>; 2]> = std::sync::OnceLock::new();
+    let asked =
+        ASKED.get_or_init(|| INTEL_FORM_SWITCHES.map(|(_, name)| intel_form_asked(std::env::var(name).ok().as_deref())));
+    let intel = host_is_intel();
+    let mut forms = 0;
+    for ((bit, _), asked) in INTEL_FORM_SWITCHES.into_iter().zip(asked) {
+        if intel_form_for(*asked, intel) {
+            forms |= bit;
+        }
+    }
+    forms
+}
+
+/// `LARP_LDS_WAVE_FENCE` ([`INTEL_LDS_WAVE_FENCE`]): a shared-memory fence (`dx.op.barrier` mode
+/// 8, group memory with no wait for the group's threads) before every LDS access of a compute
+/// program whose console wave is not split across host waves (`!split_lds`, a group of 32
+/// threads or fewer included), unless the program has `by_hash::Rule::NoLdsFence`.
+///
+/// A console wave executes its LDS accesses in lockstep, so one lane's `ds_write` is seen by
+/// another lane's later `ds_read` without an `s_barrier`. In D3D12 that is a data race, which
+/// Intel's compiler may reorder across the SIMD16 halves of a wave of 32 (random shadow tiles on
+/// an Arc B580, larpcity/larp #2246). From larpcity/larp #6591 (after MaxiMaster3557's
+/// cnf-larp-arc-b580 `0fbca5ac`).
+pub fn lds_wave_fence_on() -> bool {
+    intel_forms() & INTEL_LDS_WAVE_FENCE != 0
+}
+
+/// `LARP_COMMITTED_GUARD` ([`INTEL_COMMITTED_GUARD`]): an inline ray query's `Committed*`
+/// getters are read in a block that only a committed triangle hit enters (`rayquery.rs`), not in
+/// every lane with the result selected after. Both are defined D3D12, but Intel's Xe2 driver hung
+/// the device in the title's ray-query passes with the second (`DXGI_ERROR_DEVICE_HUNG`,
+/// larpcity/larp #2246). From larpcity/larp #6591 (MaxiMaster3557's `55edfe65`).
+pub(super) fn committed_guard() -> bool {
+    intel_forms() & INTEL_COMMITTED_GUARD != 0
+}
+
+/// `LARP_GROUP_SYNC=1`: the title's `s_barrier` waits for the whole group only where every
+/// thread of it is sure to arrive: in a block every lane runs, in a program no lane can leave at
+/// the iteration limit ([`fence_only_barriers`]). Elsewhere it keeps its fences and does not
+/// wait. A wait some thread never reaches is undefined on the host and stands until the card is
+/// reset on Intel Arc cards; the console's barrier is the wave's, and a wave that ended is not
+/// waited for. Off by default, as in larpcity/larp #6591 (after VIctory-Intel-Arc's
+/// `VICTORY_GROUP_SYNC`): every barrier waits. A translator switch (`crate::SWITCHES`).
+pub fn group_sync_reached_only() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| intel_form_asked(std::env::var("LARP_GROUP_SYNC").ok().as_deref()).unwrap_or(false))
+}
+
+/// The blocks whose `s_barrier` a thread of the group may never reach
+/// ([`group_sync_reached_only`]): those some lanes do not run, and every one in a program with a
+/// loop closed by a plain jump (a lane still in it at the iteration limit leaves the program).
+fn fence_only_barriers(p: &Program, st: &Structured) -> HashSet<usize> {
+    if !group_sync_reached_only() {
+        return HashSet::new();
+    }
+    barriers_a_thread_may_miss(p, st)
+}
+
+/// The blocks of [`fence_only_barriers`], whatever `LARP_GROUP_SYNC` says.
+pub(super) fn barriers_a_thread_may_miss(p: &Program, st: &Structured) -> HashSet<usize> {
+    let barrier = |b: usize| p.blocks[b].insts.iter().any(|i| i.name() == "s_barrier");
+    if !(0..p.blocks.len()).any(barrier) {
+        return HashSet::new();
+    }
+    let order = crate::ir::reverse_postorder(&p.blocks);
+    let mut place = vec![usize::MAX; p.blocks.len()];
+    for (n, &b) in order.iter().enumerate() {
+        place[b] = n;
+    }
+    let back = |from: usize, to: usize| {
+        let at = |b: usize| place.get(b).copied().unwrap_or(usize::MAX);
+        at(from) != usize::MAX && at(to) <= at(from)
+    };
+    let cut_short = st.exits.iter().enumerate().any(|(b, e)| matches!(*e, LaneExit::Jump(t) if back(b, t)));
+    let all = all_lane_blocks(st);
+    (0..p.blocks.len())
+        .filter(|&b| barrier(b))
+        .filter(|&b| cut_short || all.as_ref().is_none_or(|all| !all.get(b).copied().unwrap_or(false)))
+        .collect()
 }
 
 static HOST_RDNA2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3495,6 +3664,8 @@ impl<'a> Lower<'a> {
             matches!(i.fields, Fields::Image { .. } | Fields::Buffer { .. })
                 && (i.name().contains("store") || i.name().contains("atomic"))
         });
+        // ([`group_sync_reached_only`]; empty when it is off)
+        let fence_only = fence_only_barriers(p, x.st);
         let mut console_lanes = false;
         // LDS accesses get a group barrier each (a console wave split in two host waves)
         let mut split_lds = false;
@@ -3642,7 +3813,7 @@ impl<'a> Lower<'a> {
                                     Some((blocks, meet)) => (&blocks[..], Some(&meet[..])),
                                     None => (&all[..], None),
                                 };
-                                lds_left = lds_left_out(p, x.st, blocks, meet);
+                                lds_left = lds_left_out(p, x.st, blocks, meet, &fence_only);
                             }
                             if crosses {
                                 // lanes 32..63 are the other host wave: masks, lane reads and lane
@@ -3847,6 +4018,7 @@ impl<'a> Lower<'a> {
             lds_meet,
             lds_left,
             lds_counts: [0; 2],
+            lds_fences: 0,
             local: exchange.is_some() && LOCAL_WAVES.get(),
             local_ok: false,
             local_any: LOCAL_ANY.get(),
@@ -3867,6 +4039,7 @@ impl<'a> Lower<'a> {
             wave_base: None,
             flat: None,
             no_barrier,
+            fence_only,
             half_outputs: half_outputs(&x.native.io, &x.outputs),
             mask_data: match x.native.stage {
                 HwStage::Cs => MaskData::Console,
@@ -4746,6 +4919,7 @@ impl<'a> Lower<'a> {
             half_views: std::mem::take(&mut self.half_views).into_iter().collect(),
             half_accesses: self.half_accesses,
             lds_meetings: self.lds_counts,
+            lds_fences: self.lds_fences,
             constant_reads: self.constant_reads.iter().map(|(&(slot, dword), &(end, computed))| (slot, dword, end, computed)).collect(),
             slot_views: std::mem::take(&mut self.slot_entries).into_iter().collect(),
             dxil,
@@ -8536,7 +8710,15 @@ impl<'a> Lower<'a> {
             self.lds_counts[usize::from(left)] += 1;
             lds_barrier = !left;
         }
-        if live.is_none() || lds_barrier {
+        let lds_wave_fence = !self.split_lds
+            && self.x.native.stage == HwStage::Cs
+            && self.s.threads.is_some()
+            && self.s.lds_dwords > 0
+            && matches!(inst.fields, Fields::Ds { .. })
+            && !(name.starts_with("ds_swizzle") || name.contains("permute"))
+            && lds_wave_fence_on()
+            && !super::by_hash::current_no_lds_fence();
+        if live.is_none() || lds_barrier || lds_wave_fence {
             self.close_span();
         }
         if lds_barrier {
@@ -8546,6 +8728,11 @@ impl<'a> Lower<'a> {
             let mode = self.s.m.i32(MEETING_MODE);
             let void = self.s.t.void;
             self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[mode]);
+        } else if lds_wave_fence {
+            // (see [`lds_wave_fence_on`]: the order a console wave keeps between its lanes)
+            let (fence, void) = (self.s.m.i32(8), self.s.t.void);
+            self.s.op(self.cur, "barrier", Attr::NoDuplicate, void, 80, &[fence]);
+            self.lds_fences += 1;
         }
         // AMD BVH structure builder atomic ordering (VIctory-Belobug-AMD 72e748ea /
         // Darner builder_fences): the leaf and node writes before an atomic are
@@ -8591,9 +8778,15 @@ impl<'a> Lower<'a> {
                 // thread of the group never reaches is undefined on the
                 // host, and NVIDIA's waits for every thread; the console's
                 // barrier is the wave's, and a wave that ended is not
-                // waited for.
-                let mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
-                self.meets.push(b);
+                // waited for. With `LARP_GROUP_SYNC=1` one some thread may
+                // not reach keeps its fences only (`fence_only_barriers`).
+                let mut mode = if self.writes_uavs { 1 | 2 | 8 } else { 1 | 8 };
+                // (a barrier without the wait is no meeting of the group)
+                if self.fence_only.contains(&b) {
+                    mode &= !1;
+                } else {
+                    self.meets.push(b);
+                }
                 let mode = self.s.m.i32(mode);
                 let void = self.s.t.void;
                 self.s
@@ -13361,10 +13554,24 @@ impl<'a> Lower<'a> {
                     }
                 };
                 let (a, b) = (s(self, 0)?, s(self, 1)?);
+                // On an Intel card under Windows (`host_is_intel`) a selector that moves two
+                // bytes or more takes each with `Ubfe` (DXIL op 52): Intel's compiler
+                // (`igc-default64.dll`, 32.0.101.x on Xe2) miscompiles the `llvm.bswap.i32`
+                // that LLVM's `InstCombine` makes of a tree of shifts, masks and ORs
+                // (`0x04050607`, `0x00010203`, `0x05040706`), copying the low byte into the
+                // high one. From larpcity/larp #6591.
+                let data_bytes = (0..4).filter(|i| sel >> (8 * i) & 0xFF < 8).count();
+                let by_ubfe = data_bytes >= 2 && host_is_intel();
                 let mut r = k(self, 0);
                 for i in 0..4 {
                     let pick = sel >> (8 * i) & 0xFF;
                     let byte = match pick {
+                        0..=7 if by_ubfe => {
+                            let (src, n) = if pick < 4 { (b, pick) } else { (a, pick - 4) };
+                            let (width, offset) = (k(self, 8), k(self, 8 * n));
+                            let i32t = self.s.t.i32;
+                            self.s.op(c, "tertiary.i32", Attr::ReadNone, i32t, 52, &[width, offset, src])
+                        }
                         0..=7 => {
                             let (src, n) = if pick < 4 { (b, pick) } else { (a, pick - 4) };
                             let sh = k(self, 8 * n);
@@ -17294,5 +17501,204 @@ mod worker_unwind {
             catch_unwind(|| with_lane_pairs(|| panic_any(host_uses_wave32()))).unwrap_err();
         assert_eq!(failed.downcast_ref(), Some(&false));
         assert!(host_uses_wave32());
+    }
+}
+
+#[cfg(test)]
+mod intel_form_tests {
+    use super::{INTEL_COMMITTED_GUARD, INTEL_LDS_WAVE_FENCE, TEST_INTEL_FORMS, committed_guard, intel_form_for};
+    use super::{intel_form_asked, lds_wave_fence_on};
+
+    /// An Intel form is on by default on an Intel card under Windows only (the host flag, which
+    /// `larp-gpu` sets from the vendor and leaves off under Wine), and its variable decides on any
+    /// host.
+    #[test]
+    fn an_intel_form_follows_the_host_unless_asked() {
+        assert!(intel_form_for(None, true));
+        assert!(!intel_form_for(None, false), "not on another vendor's card, nor under Wine");
+        for intel in [false, true] {
+            assert!(intel_form_for(Some(true), intel));
+            assert!(!intel_form_for(Some(false), intel));
+        }
+        for on in ["1", "on", " TRUE "] {
+            assert_eq!(intel_form_asked(Some(on)), Some(true), "{on:?}");
+        }
+        for off in ["0", "off", "false"] {
+            assert_eq!(intel_form_asked(Some(off)), Some(false), "{off:?}");
+        }
+        assert_eq!(intel_form_asked(Some("auto")), None);
+        assert_eq!(intel_form_asked(None), None);
+    }
+
+    #[test]
+    fn each_form_is_its_bit_of_the_forms() {
+        let was = TEST_INTEL_FORMS.replace(Some(0));
+        assert!(!committed_guard() && !lds_wave_fence_on());
+        TEST_INTEL_FORMS.set(Some(INTEL_COMMITTED_GUARD));
+        assert!(committed_guard() && !lds_wave_fence_on());
+        TEST_INTEL_FORMS.set(Some(INTEL_LDS_WAVE_FENCE));
+        assert!(!committed_guard() && lds_wave_fence_on());
+        TEST_INTEL_FORMS.set(was);
+    }
+}
+
+#[cfg(test)]
+mod lds_fence_tests {
+    use super::{INTEL_LDS_WAVE_FENCE, Parts, TEST_HOST_WAVE32, TEST_INTEL_FORMS, lower};
+    use crate::native::{ComputeIo, HwStage, NativeProgram, RootParam, RootType, StageIo};
+    use crate::{io, ir, resource, structure};
+
+    const S_ENDPGM: u32 = 0xBF81_0000;
+    const S_BARRIER: u32 = 0xBF8A_0000;
+
+    /// A native 32-lane program in a 4x8 group (one console wave) that writes LDS and reads it
+    /// back with no `s_barrier`: with the LDS wave fence on, each access gets a shared-memory
+    /// fence (`dx.op.barrier` mode 8); off, or suppressed by `Rule::NoLdsFence`, none.
+    #[test]
+    fn an_unsplit_wave_fences_its_lds_accesses() {
+        let words = [
+            0x7E02_0280,             // v_mov_b32 v1, 0
+            0x36 << 26 | 0x0D << 18, // ds_write_b32 v1, v1
+            1 << 8 | 1,
+            0x36 << 26 | 0x36 << 18, // ds_read_b32 v2, v1
+            2 << 24 | 1,
+            S_ENDPGM,
+        ];
+        let code: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 16,
+            layout: vec![RootParam {
+                root: RootType::Constants,
+                table_offset_dwords: 0,
+                sgprs: 2,
+                base_register: 0,
+                user_data: 0,
+                slot: 0,
+            }],
+            used: vec![],
+            io: StageIo::Cs(ComputeIo { rsrc2: 1 << 15 | 2 << 1, threads: [4, 8, 1] }),
+            code,
+        };
+        let p = ir::build(&native.code, false, 16).unwrap();
+        let st = structure::structure(&p).unwrap();
+        let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+        let io = io::raise(&p, &native).unwrap();
+        let run = |on: bool, suppressed: bool| {
+            let wave = TEST_HOST_WAVE32.replace(Some(true));
+            let fence = TEST_INTEL_FORMS.replace(Some(if on { INTEL_LDS_WAVE_FENCE } else { 0 }));
+            let no_fence = super::super::by_hash::TEST_NO_LDS_FENCE.replace(suppressed);
+            let lowered = lower(&Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &io,
+                res: &res,
+                inputs: vec![],
+                outputs: vec![],
+                prims: vec![],
+                mesh_stride: 0,
+            });
+            super::super::by_hash::TEST_NO_LDS_FENCE.set(no_fence);
+            TEST_INTEL_FORMS.set(fence);
+            TEST_HOST_WAVE32.set(wave);
+            lowered.expect("a 32-lane LDS program lowers")
+        };
+        let fenced = run(true, false);
+        assert_eq!(fenced.lds_fences, 2, "the write and the read each take a fence");
+        assert_eq!(run(false, false).lds_fences, 0, "no fence with the switch off");
+        assert_eq!(run(true, true).lds_fences, 0, "no fence when Rule::NoLdsFence suppresses it");
+    }
+
+    /// A constant `v_perm_b32` that moves two bytes or more lowers to `Ubfe` per byte on an
+    /// Intel host under Windows (Intel's compiler miscompiles the `bswap` LLVM makes of the
+    /// shifts and masks) and as before on any other host; one that moves a single byte lowers
+    /// the same everywhere.
+    #[test]
+    fn a_byte_swap_lowers_by_ubfe_on_intel_only() {
+        let lowered = |sel: u32, intel: bool| {
+            let words = [
+                0x7E02_0280, // v_mov_b32 v1, 0
+                0xD744_0003, // v_perm_b32 v3, v1, v2, <literal>
+                257 | 258 << 9 | 0xFF << 18,
+                sel,
+                0x36 << 26 | 0x0D << 18, // ds_write_b32 v1, v3
+                3 << 8 | 1,
+                S_ENDPGM,
+            ];
+            let code: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            let native = NativeProgram {
+                stage: HwStage::Cs,
+                wave64: false,
+                vgprs: 16,
+                layout: vec![RootParam {
+                    root: RootType::Constants,
+                    table_offset_dwords: 0,
+                    sgprs: 2,
+                    base_register: 0,
+                    user_data: 0,
+                    slot: 0,
+                }],
+                used: vec![],
+                io: StageIo::Cs(ComputeIo { rsrc2: 1 << 15 | 2 << 1, threads: [32, 1, 1] }),
+                code,
+            };
+            let p = ir::build(&native.code, false, 16).unwrap();
+            let st = structure::structure(&p).unwrap();
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).unwrap();
+            let io = io::raise(&p, &native).unwrap();
+            let wave = TEST_HOST_WAVE32.replace(Some(true));
+            let forms = TEST_INTEL_FORMS.replace(Some(0));
+            let host = super::TEST_HOST_INTEL.replace(Some(intel));
+            let out = lower(&Parts {
+                native: &native,
+                p: &p,
+                st: &st,
+                io: &io,
+                res: &res,
+                inputs: vec![],
+                outputs: vec![],
+                prims: vec![],
+                mesh_stride: 0,
+            });
+            super::TEST_HOST_INTEL.set(host);
+            TEST_INTEL_FORMS.set(forms);
+            TEST_HOST_WAVE32.set(wave);
+            out.expect("a v_perm_b32 program lowers").dxil
+        };
+        let swap = 0x0405_0607;
+        assert_ne!(lowered(swap, true), lowered(swap, false), "Intel takes the bytes by Ubfe");
+        let one = 0x0C0C_0C05;
+        assert_eq!(lowered(one, true), lowered(one, false), "a single byte is lowered as before");
+    }
+
+    /// `LARP_GROUP_SYNC=1` drops the group wait only where a thread may not arrive: a barrier
+    /// behind a lane branch (some lanes skip its block) is one; a barrier every lane runs, in a
+    /// program without a loop, is not.
+    #[test]
+    fn only_a_barrier_behind_a_lane_branch_is_one_a_thread_may_miss() {
+        let build = |words: &[u32]| {
+            let code: Vec<u8> = words.iter().copied().flat_map(u32::to_le_bytes).collect();
+            let p = ir::build(&code, true, 8).unwrap();
+            let st = structure::structure(&p).unwrap();
+            let barriers: Vec<usize> = (0..p.blocks.len())
+                .filter(|&b| p.blocks[b].insts.iter().any(|i| i.name() == "s_barrier"))
+                .collect();
+            (super::barriers_a_thread_may_miss(&p, &st), barriers)
+        };
+        let (missed, barriers) = build(&[S_BARRIER, S_ENDPGM]);
+        assert_eq!(barriers.len(), 1);
+        assert!(missed.is_empty(), "{missed:?}");
+        let (missed, barriers) = build(&[
+            0x7D84_0080, // v_cmp_eq_u32 vcc, 0, v0
+            0xBE94_246A, // s_and_saveexec_b64 s[20:21], vcc
+            0xBF88_0001, // s_cbranch_execz past the barrier
+            S_BARRIER,
+            0x88FE_7E14, // s_or_b64 exec, exec, s[20:21]
+            S_ENDPGM,
+        ]);
+        assert_eq!(barriers.len(), 1);
+        assert_eq!(missed, barriers.into_iter().collect(), "the barrier only lanes with v0 == 0 reach");
     }
 }

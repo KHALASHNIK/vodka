@@ -455,6 +455,10 @@ pub(crate) struct State {
     /// The root arguments the host list has under those root signatures.
     sent: Sent,
     host_heaps: [usize; 2],
+    /// The host list's count of rest pipelines bound in place of a mesh pipeline
+    /// ([`HostList::rests`]) when this state last bound: another count says the pipeline is
+    /// no longer the one it bound ([`State::rested`]).
+    host_rests: u64,
     /// The host list ([`HostList::id`]) and the view heap's table (its GPU
     /// address) that [`State::heap_buffers`] and [`State::view_shifts`] last
     /// asked the list about: a bind of the same takes no lock of the list's.
@@ -3453,6 +3457,7 @@ impl State {
             host_roots,
             sent: _,
             host_heaps,
+            host_rests,
             heap_tables,
             dynamic,
             held,
@@ -3529,6 +3534,7 @@ impl State {
         *host_pipeline = 0;
         *host_roots = [0; 2];
         *host_heaps = [0; 2];
+        *host_rests = 0;
         *heap_tables = [(0, 0); 2];
         dynamic.reuse();
         held.reuse();
@@ -4544,6 +4550,28 @@ impl State {
     /// descriptors its tables hold.
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
+    /// The rest pipeline replaced a mesh pipeline on `list` since this state last bound
+    /// (`crate::mesh_rest`): its pipeline is bound again, and with `LARP_MESH_REST=draw` its
+    /// graphics root signature and topology too. Nothing on a host that never binds the rest
+    /// pipeline (any but an Intel adapter under Windows, unless `LARP_MESH_REST` asks): its
+    /// lists count none.
+    fn rested(&mut self, list: &HostList) {
+        let rests = list.rests();
+        if self.host_rests == rests {
+            return;
+        }
+        self.host_rests = rests;
+        self.host_pipeline = 0;
+        // Only a rest that draws sets its root signature and topology (`mesh_rest::record`).
+        if crate::mesh_rest::mode() == crate::mesh_rest::Mode::Draw {
+            self.host_roots[0] = 0;
+            self.host_topology = None;
+            if self.topology_set {
+                self.apply_topology(list);
+            }
+        }
+    }
+
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
         let _zone = larp_tracy::zone_fine!("draw: bind (pipeline, roots, tables)");
         // The pass that gave a depth plane what shaders wrote to its twin
@@ -4566,6 +4594,13 @@ impl State {
         }
         #[cfg(feature = "diagnostics")]
         self.watch_picks(p, compute);
+        // On an Intel adapter under Windows (`crate::mesh_rest`) a mesh pipeline is never
+        // left bound when the heaps change or another kind of pipeline follows. (Nothing on
+        // another host: its lists never note a mesh bind.)
+        if !p.mesh || self.host_heaps != self.heaps {
+            list.leave_mesh();
+        }
+        self.rested(list);
         // Heaps first: a root signature with directly indexed heaps must be
         // set after them.
         if self.host_heaps != self.heaps {
@@ -4643,6 +4678,9 @@ impl State {
                 set_pipeline();
             }
             self.host_pipeline = p.pso.as_raw() as usize;
+            if p.mesh {
+                list.mesh_bound();
+            }
             if self.noted_pipelines.insert(self.host_pipeline) {
                 list.used_pipeline(&p.name);
             }
@@ -5606,6 +5644,11 @@ impl State {
         if threads {
             let all = |n: [u32; 3]| n.iter().map(|n| u64::from(*n)).product();
             crate::list::note_dispatch_x(all(asked), all([x, y, z]));
+        }
+        // (`LARP_EXPOSURE_WAIT`: nothing but on an Intel adapter, and there before two
+        // programs' dispatches only)
+        for stage in &p.stages {
+            crate::barriers::exposure_wait(list, &stage.shader.hash);
         }
         #[cfg(feature = "diagnostics")]
         list.note_op(|| self.op_text(format!("dispatch {x}x{y}x{z}"), true));
@@ -8748,6 +8791,7 @@ impl State {
                 }
             } else if parts.is_some() {
                 ran_compute = true;
+                list.leave_mesh();
                 crate::indirect::bound_split(list, (&args.buffer, offset), hash.unwrap_or_default())
                     .map(|(b, o)| (Some(b), o, kind, stride))
             } else if kind == DISPATCH

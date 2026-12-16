@@ -35,6 +35,14 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
     ("LARP_RETIRE_LAG", "retired host objects let go 32 submissions after they could be"),
     ("LARP_ALLOCATOR_GRACE", "command allocators reused only after a submission more has finished"),
     ("LARP_CLAMP_MESH", "opt-in bound on indirect mesh records (diagnostics)"),
+    (
+        "LARP_MESH_REST",
+        "a plain vertex pipeline bound in place of a mesh pipeline before other work (DEVICE_HUNG on Arc, larp #6591)",
+    ),
+    (
+        "LARP_EXPOSURE_WAIT",
+        "waits ahead of the exposure histograms' dispatches (white frames from a scene cut on, larp #6591)",
+    ),
     ("LARP_D3D12_DEBUG", "the D3D12 debug layer (diagnostics; changes no pipeline)"),
 ];
 
@@ -53,6 +61,26 @@ pub(crate) const PIPELINE_FIXES: &[(&str, &str)] = &[
     ),
 ];
 
+/// The fork's Intel switches that change translations (from upstream larpcity/larp PR #6591):
+/// on by default on an Intel host under Windows, the Arc B390 included (the translator is told by
+/// vendor, `larp_shader::emit::set_host_intel`, never by Battlemage device IDs), and part of the
+/// translation cache's key, so switching one retranslates what it touches.
+pub(crate) const TRANSLATOR_FIXES: &[(&str, &str)] = &[
+    (
+        "LARP_LDS_WAVE_FENCE",
+        "a group-memory fence before each LDS access of an unsplit compute wave (Intel may reorder a wave's \
+         lockstep LDS writes and reads across its SIMD16 halves)",
+    ),
+    (
+        "LARP_COMMITTED_GUARD",
+        "a ray query's committed-hit getters read only where a triangle was hit (DEVICE_HUNG on Xe2 in ray-query passes)",
+    ),
+    (
+        "LARP_NO_LIVE_QUADS",
+        "killed pixels leave at the kill (Intel's compiler crashed making mesh and pixel pipelines otherwise); `0` off",
+    ),
+];
+
 /// Says once, when the host starts on an Intel GPU, each of [`FIXES`] and whether a variable set it
 /// or its Intel default holds: a log then shows at a glance a fix that went missing.
 pub(crate) fn say(vendor: u32) {
@@ -62,6 +90,7 @@ pub(crate) fn say(vendor: u32) {
     let list: Vec<String> = FIXES
         .iter()
         .chain(PIPELINE_FIXES)
+        .chain(TRANSLATOR_FIXES)
         .map(|(var, _)| match std::env::var(var) {
             Ok(v) => format!("{var}={}", v.trim()),
             Err(_) => format!("{var}=default"),
@@ -115,16 +144,34 @@ mod tests {
 
     #[test]
     fn every_fix_is_named_once() {
-        let all: Vec<_> = FIXES.iter().chain(PIPELINE_FIXES).collect();
+        let all: Vec<_> = FIXES.iter().chain(PIPELINE_FIXES).chain(TRANSLATOR_FIXES).collect();
         for (i, (var, _)) in all.iter().enumerate() {
             assert!(var.starts_with("LARP_"), "{var}");
             assert!(all[i + 1..].iter().all(|(other, _)| other != var), "{var} is listed twice");
         }
     }
 
+    /// Each translator fix is one the translator reads: an Intel form of
+    /// `larp_shader::emit::INTEL_FORM_SWITCHES` or a translator switch (`larp_shader::SWITCHES`),
+    /// so the translation cache's key follows it.
+    #[test]
+    fn every_translator_fix_is_keyed_by_the_translation_cache() {
+        let forms: Vec<&str> = larp_shader::emit::INTEL_FORM_SWITCHES.iter().map(|(_, name)| *name).collect();
+        for (var, what) in TRANSLATOR_FIXES {
+            assert!(
+                forms.contains(var) || larp_shader::SWITCHES.contains(var),
+                "{var} ({what}) must be an Intel form or a translator switch, or the cache serves stale translations"
+            );
+        }
+        // and every Intel form is listed here, so `say` logs it
+        for name in forms {
+            assert!(TRANSLATOR_FIXES.iter().any(|(var, _)| *var == name), "{name} is not in TRANSLATOR_FIXES");
+        }
+    }
+
     #[test]
     fn every_pipeline_fix_changes_the_manifest() {
-        for (var, what) in PIPELINE_FIXES {
+        for (var, what) in PIPELINE_FIXES.iter().chain(TRANSLATOR_FIXES) {
             assert!(
                 !crate::pipeline::manifest::is_runtime_only(var),
                 "{var} ({what}) changes the host's pipelines: it must not be runtime-only, or a \

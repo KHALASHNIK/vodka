@@ -1502,6 +1502,85 @@ fn widened_sync_after(textures: &[Texture]) -> (Vec<Texture>, u64) {
     (out, changed)
 }
 
+/// The title's compute program that sums the auto-exposure histograms: 15 groups adding
+/// with atomics into two 1024-byte buffers (256 bins each).
+pub(crate) const EXPOSURE_SUMS: &str = "214cae4f6e1ef745";
+
+/// The title's compute program that meters the exposure from the histograms' sums.
+pub(crate) const EXPOSURE_METERS: &str = "e622b718b6d9b057";
+
+/// The wait ahead of a dispatch of [`EXPOSURE_SUMS`]: compute work that stores through
+/// unordered access is done before compute work that reads or stores through it starts.
+pub(crate) const EXPOSURE_WAIT: Global = Global {
+    sync: [SYNC_COMPUTE_SHADING, SYNC_COMPUTE_SHADING],
+    access: [ACCESS_UNORDERED_ACCESS, ACCESS_UNORDERED_ACCESS],
+};
+
+/// The wait ahead of a dispatch of [`EXPOSURE_SUMS`] or [`EXPOSURE_METERS`] on an Intel card
+/// under Windows: everything recorded before is done, and what it stored is seen, before
+/// compute work starts.
+pub(crate) const EXPOSURE_FLUSH: Global =
+    Global { sync: [SYNC_ALL, SYNC_COMPUTE_SHADING], access: [ACCESS_COMMON, ACCESS_COMMON] };
+
+/// `LARP_EXPOSURE_WAIT` (Core Ultra fork, from larpcity/larp #6591): the waits ahead of the
+/// exposure programs' dispatches, on by default on an Intel adapter
+/// (`crate::coreultra::intel_switch`; the Arc B390 included). The title dispatches the clear of
+/// the exposure histograms and [`EXPOSURE_SUMS`] on the same two buffers with no barrier
+/// between them; on an Intel Arc card the two can run side by side, the exposure runs away and
+/// everything but the HUD turns white, usually from a scene cut on (larpcity/larp #1156:
+/// 429 of 969 sampled frames white before, 0 of 768 after). The B580 that ran over 40 minutes
+/// without losing its device (larpcity/larp #2246) had [`EXPOSURE_FLUSH`] and [`EXPOSURE_WAIT`]
+/// both. About one or two barriers a frame.
+fn exposure_wait_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        crate::coreultra::intel_switch(
+            std::env::var("LARP_EXPOSURE_WAIT").ok().as_deref(),
+            crate::rt::host_vendor(),
+        )
+    })
+}
+
+/// Whether a dispatch of the compute program `hash` gets [`EXPOSURE_WAIT`] ahead of it.
+fn exposure_waits(on: bool, hash: &str) -> bool {
+    on && hash.eq_ignore_ascii_case(EXPOSURE_SUMS)
+}
+
+/// Whether a dispatch of the compute program `hash` gets [`EXPOSURE_FLUSH`] ahead of it (not
+/// under Wine, where [`EXPOSURE_WAIT`] alone is what was measured).
+fn exposure_flushes(on: bool, wine: bool, hash: &str) -> bool {
+    on && !wine && (hash.eq_ignore_ascii_case(EXPOSURE_SUMS) || hash.eq_ignore_ascii_case(EXPOSURE_METERS))
+}
+
+/// Ahead of a dispatch of the compute program `hash` on `list`: [`EXPOSURE_FLUSH`] then
+/// [`EXPOSURE_WAIT`] where [`exposure_wait_on`] and the program say so, nothing otherwise.
+pub(crate) fn exposure_wait(list: &HostList, hash: &str) {
+    let on = exposure_wait_on();
+    if !on {
+        return;
+    }
+    let mut globals = Vec::with_capacity(2);
+    if exposure_flushes(on, crate::host::on_wine(), hash) {
+        globals.push(EXPOSURE_FLUSH);
+    }
+    if exposure_waits(on, hash) {
+        globals.push(EXPOSURE_WAIT);
+    }
+    if globals.is_empty() {
+        return;
+    }
+    #[cfg(feature = "diagnostics")]
+    {
+        list.note_op(|| format!("wait (ours, before an exposure dispatch, LARP_EXPOSURE_WAIT): {} globals", globals.len()));
+        other_barrier(list);
+    }
+    list.note_gpu_barrier_work();
+    list.bump_indirect_epoch();
+    for global in globals {
+        record(&list.list7, &[global], &[]);
+    }
+}
+
 /// One `Barrier` call of the global barriers `globals` and the texture
 /// barriers `textures` (not both empty), a group of each kind there is.
 fn record(list7: &ID3D12GraphicsCommandList7, globals: &[Global], textures: &[Texture]) {
@@ -2448,6 +2527,37 @@ mod tests {
         let mut single = vec![a];
         dedup_globals(&mut single);
         assert_eq!(single, vec![a]);
+    }
+
+    /// `LARP_EXPOSURE_WAIT`: the compute wait ahead of the histograms' sums alone, and the
+    /// flush ahead of the sums and the meter, not under Wine; nothing when off.
+    #[test]
+    fn exposure_waits_are_for_the_two_exposure_programs() {
+        assert!(exposure_waits(true, EXPOSURE_SUMS));
+        assert!(exposure_waits(true, "214CAE4F6E1EF745"));
+        assert!(!exposure_waits(true, EXPOSURE_METERS));
+        assert!(!exposure_waits(false, EXPOSURE_SUMS));
+        for hash in [EXPOSURE_SUMS, EXPOSURE_METERS, "E622B718B6D9B057"] {
+            assert!(exposure_flushes(true, false, hash), "{hash}");
+            assert!(!exposure_flushes(true, true, hash), "{hash}: not under Wine");
+            assert!(!exposure_flushes(false, false, hash), "{hash}: off");
+        }
+        for hash in ["d511f57ab09c0a90", "6318f669e4f17d65", "", "214cae4f6e1ef74", "214cae4f6e1ef7450"] {
+            assert!(!exposure_waits(true, hash), "{hash:?}");
+            assert!(!exposure_flushes(true, false, hash), "{hash:?}");
+        }
+    }
+
+    /// Both are barriers D3D12 takes as global ones, and the compute wait orders no indirect
+    /// arguments (it widens nothing).
+    #[test]
+    fn exposure_waits_are_global_barriers() {
+        assert_eq!(EXPOSURE_WAIT.sync, [SYNC_COMPUTE_SHADING; 2]);
+        assert_eq!(EXPOSURE_WAIT.access, [ACCESS_UNORDERED_ACCESS; 2]);
+        assert!(EXPOSURE_WAIT.global_takes() && EXPOSURE_WAIT.known());
+        assert!(!EXPOSURE_WAIT.orders_indirect());
+        assert!(EXPOSURE_FLUSH.global_takes() && EXPOSURE_FLUSH.known());
+        assert_ne!(EXPOSURE_FLUSH, FULL);
     }
 
     #[test]
