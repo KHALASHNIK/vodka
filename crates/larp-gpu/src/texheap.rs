@@ -138,6 +138,16 @@ fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::
     }
 }
 
+/// `LARP_UMA_TEXTURE_BLOCKS` (Core Ultra fork; on by default on an Intel GPU that shares the PC's
+/// memory): blocks of [`BLOCK`] at most. Such a GPU's budget is the PC's shared memory, past 12 GiB
+/// on a 32 GB laptop, which picks [`BLOCK_STREAMING`]; each size pool can then strand a 128 MiB
+/// block, and with `LARP_KEEP_TEXTURE_HEAPS` (on with Intel) emptied blocks are kept for the run.
+/// A size asked for with `LARP_TEX_BLOCK_MB` stands.
+fn uma_block_size(selected: u64, override_mb: Option<&str>, uma_blocks: bool) -> u64 {
+    let asked = override_mb.and_then(|raw| raw.trim().parse::<u64>().ok()).is_some_and(|mb| (8..=256).contains(&mb));
+    if uma_blocks && !asked { selected.min(BLOCK) } else { selected }
+}
+
 /// The heap size of the pools now: the allocator's base block
 /// (`Allocator::block`), or the default before the first texture.
 /// (`crate::mips` `compact` sizes the stranded space by it.)
@@ -165,7 +175,9 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
     // Query budget before entering `OnceLock::get_or_init` to avoid any re-entrancy
     // through `cardmem::look() -> texheap::bytes()`.
     let override_mb = std::env::var("LARP_TEX_BLOCK_MB").ok();
-    let block = select_block_size(override_mb.as_deref(), crate::cardmem::figures());
+    let uma_blocks = host.integrated() && crate::coreultra::uma_on("LARP_UMA_TEXTURE_BLOCKS");
+    let selected = select_block_size(override_mb.as_deref(), crate::cardmem::figures());
+    let block = uma_block_size(selected, override_mb.as_deref(), uma_blocks);
     ALLOCATOR
         .get_or_init(|| {
             // SAFETY: plain queries and object creation; the allocator
@@ -556,5 +568,14 @@ mod tests {
         assert_eq!(select_block_size(Some("auto"), None), BLOCK);
         assert_eq!(select_block_size(Some("7"), small), BLOCK_COMPACT);
         assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
+    }
+
+    #[test]
+    fn a_shared_memory_gpu_caps_blocks_unless_a_size_is_asked() {
+        assert_eq!(uma_block_size(BLOCK_STREAMING, None, true), BLOCK);
+        assert_eq!(uma_block_size(BLOCK_COMPACT, None, true), BLOCK_COMPACT);
+        assert_eq!(uma_block_size(BLOCK_STREAMING, Some("auto"), true), BLOCK);
+        assert_eq!(uma_block_size(BLOCK_STREAMING, Some("128"), true), BLOCK_STREAMING);
+        assert_eq!(uma_block_size(BLOCK_STREAMING, None, false), BLOCK_STREAMING);
     }
 }

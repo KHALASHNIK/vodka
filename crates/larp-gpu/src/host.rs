@@ -16706,7 +16706,62 @@ impl Host {
         if !self.card_mapped_supported() {
             return None;
         }
-        let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() };
+        self.mapped_buffer_with(
+            D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() },
+            pool,
+            size,
+            uav,
+        )
+    }
+
+    /// The heap that `LARP_HEAP_DIRECT` and `LARP_OBJECT_DIRECT` put their
+    /// buffers in, written by the CPU in place and read by the card: a GPU
+    /// upload heap where the host has them; else, on a GPU that shares the
+    /// PC's memory, with `LARP_UMA_MAPPED` (Core Ultra fork; on by default on
+    /// an Intel one), the PC's memory in the GPU's own pool (`L0`, all there
+    /// is on such a GPU) mapped write-combined: what a GPU upload heap is
+    /// there, so the writes' `SFENCE` drain (`crate::heapfeed`) holds as it
+    /// is. `None` where neither: the callers feed the card through the copy
+    /// queue.
+    pub(crate) fn direct_heap(&self) -> Option<D3D12_HEAP_PROPERTIES> {
+        if self.card_mapped_supported() {
+            return Some(D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_GPU_UPLOAD, ..Default::default() });
+        }
+        static UMA: OnceLock<bool> = OnceLock::new();
+        let uma = *UMA.get_or_init(|| {
+            let on = self.integrated() && crate::coreultra::uma_on("LARP_UMA_MAPPED");
+            if on {
+                tracing::info!(
+                    "host buffers: no GPU upload heaps; buffers written in place go in the PC's memory the GPU \
+                     reads directly, write-combined (LARP_UMA_MAPPED)"
+                );
+            }
+            on
+        });
+        uma.then_some(D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_CUSTOM,
+            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_COMBINE,
+            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+            ..Default::default()
+        })
+    }
+
+    /// A buffer for `LARP_OBJECT_DIRECT`: [`Host::card_mapped_buffer_as`]
+    /// where the host has GPU upload heaps, else one in
+    /// [`Host::direct_heap`]'s memory on a GPU that shares the PC's memory.
+    pub(crate) fn direct_mapped_buffer(&self, pool: Pool, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
+        let heap = self.direct_heap()?;
+        self.mapped_buffer_with(heap, pool, size, true)
+    }
+
+    /// A committed buffer in `heap`, memory the CPU maps, mapped whole.
+    fn mapped_buffer_with(
+        &self,
+        heap: D3D12_HEAP_PROPERTIES,
+        pool: Pool,
+        size: u64,
+        uav: bool,
+    ) -> Option<(ID3D12Resource, *mut u8)> {
         let desc = D3D12_RESOURCE_DESC {
             Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
             Width: size.max(1),
@@ -16926,18 +16981,17 @@ impl Host {
         pool: Pool,
         size: u64,
     ) -> Option<(ID3D12Resource, ID3D12Heap, *mut u8)> {
-        if !crate::heapfeed::mapped_heap_allowed(self.card_mapped_supported()) {
+        let properties = self.direct_heap();
+        if !crate::heapfeed::mapped_heap_allowed(properties.is_some()) {
             return None;
         }
+        let properties = properties?;
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: size.max(1),
-            Properties: D3D12_HEAP_PROPERTIES {
-                Type: D3D12_HEAP_TYPE_GPU_UPLOAD,
-                ..Default::default()
-            },
+            Properties: properties,
             Alignment: 0,
             Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
         };

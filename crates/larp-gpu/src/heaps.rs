@@ -125,7 +125,25 @@ fn heap_size() -> u64 {
     }
     // Before the host is made the default, not kept: each heap keeps its own size.
     let Some(host) = crate::host::host() else { return HEAP };
-    *SIZE.get_or_init(|| heap_size_for(host.adapter_memory()))
+    *SIZE.get_or_init(|| {
+        let uma_small = host.integrated() && crate::coreultra::uma_on("LARP_UMA_BUFFER_HEAPS");
+        let size = uma_heap_size(heap_size_for(host.adapter_memory()), uma_small);
+        if uma_small {
+            tracing::info!(
+                "card buffer heaps: {} MiB on a GPU that shares the PC's memory (LARP_UMA_BUFFER_HEAPS)",
+                size >> 20
+            );
+        }
+        size
+    })
+}
+
+/// `LARP_UMA_BUFFER_HEAPS` (Core Ultra fork; on by default on an Intel GPU that shares the PC's
+/// memory): [`SMALL_CARD_HEAP`] there. An integrated GPU reports the PC's shared memory as its own
+/// (`Host::adapter_memory`), past [`SMALL_CARD`], which would give it [`HEAP`]; but each kind keeps
+/// an empty spare, and there the spare is memory the game and Windows could use.
+fn uma_heap_size(automatic: u64, uma_small: bool) -> u64 {
+    if uma_small { automatic.min(SMALL_CARD_HEAP) } else { automatic }
 }
 
 // Isolate the buffer part of iguessrob's LarpCity #4574, following Fr4nzz's
@@ -622,6 +640,14 @@ mod tests {
         assert!(trim_upload(3, Some(20), UPLOAD_IDLE_MS + 20, false));
         assert!(!trim_upload(2, Some(20), UPLOAD_IDLE_MS + 20, false));
         assert!(trim_upload(1, Some(20), 20, true));
+    }
+
+    #[test]
+    fn a_shared_memory_gpu_takes_small_heaps_when_asked() {
+        assert_eq!(uma_heap_size(HEAP, true), SMALL_CARD_HEAP);
+        assert_eq!(uma_heap_size(SMALL_CARD_HEAP, true), SMALL_CARD_HEAP);
+        assert_eq!(uma_heap_size(HEAP, false), HEAP);
+        assert_eq!(heap_size_for(16 << 30), HEAP);
     }
 
     #[test]

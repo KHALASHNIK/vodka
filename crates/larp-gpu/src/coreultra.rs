@@ -24,6 +24,52 @@ pub(crate) fn intel_count(value: Option<&str>, vendor: u32, intel: u64, other: u
         .unwrap_or(if vendor == INTEL { intel } else { other })
 }
 
+/// An on/off switch that is on by default only on an Intel GPU that shares the PC's memory (UMA: the
+/// Arc B390 of a Core Ultra X9): `1`, `on`, `true` and `0`, `off`, `false` win over the default.
+pub(crate) fn uma_switch(value: Option<&str>, vendor: u32, uma: bool) -> bool {
+    match value.map(str::trim) {
+        Some("1" | "on" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => vendor == INTEL && uma,
+    }
+}
+
+/// Whether the host is an Intel GPU that shares the PC's memory (`Host::integrated`). False until
+/// the host is made: callers that cache an answer ask only once a host exists.
+pub(crate) fn intel_uma() -> bool {
+    crate::rt::host_vendor() == INTEL && crate::host::host().is_some_and(|h| h.integrated())
+}
+
+/// [`uma_switch`] for the variable `var` on this host. Read where it is used, once.
+pub(crate) fn uma_on(var: &str) -> bool {
+    uma_switch(std::env::var(var).ok().as_deref(), crate::rt::host_vendor(), intel_uma())
+}
+
+/// The fork's speed and memory switches for an Intel GPU that shares the PC's memory (branch
+/// `core-ultra-0.7.1-uma-tuning`). Each is runtime-only: switching one makes no shader or pipeline
+/// again. The third field says whether it is on by default on such a host; none is on elsewhere.
+pub(crate) const UMA_TUNING: &[(&str, &str, bool)] = &[
+    (
+        "LARP_UMA_MAPPED",
+        "LARP_HEAP_DIRECT and LARP_OBJECT_DIRECT write in place even without GPU upload heaps: their buffers \
+         go in the PC's memory the GPU reads directly (custom heap, pool L0, write-combined); nothing \
+         changes unless one of those two is on",
+        true,
+    ),
+    (
+        "LARP_UMA_BUFFER_HEAPS",
+        "the layer's buffer heaps are 64 MB, not 128 MB, as on cards under 10 GB: each kind keeps one \
+         empty spare, and on a shared-memory GPU that spare is the PC's memory",
+        true,
+    ),
+    (
+        "LARP_UMA_TEXTURE_BLOCKS",
+        "the texture pools' blocks are 64 MB at most, not 128 MB: with LARP_KEEP_TEXTURE_HEAPS every \
+         pool keeps its emptied blocks for the run, so a smaller block strands less of the PC's memory",
+        true,
+    ),
+];
+
 /// The fork's runtime switches for Intel hosts: the variable, and what it is for. Each is on (or
 /// set) by default on Intel, and none changes a translation or a pipeline: all are runtime-only.
 pub(crate) const FIXES: &[(&str, &str)] = &[
@@ -91,6 +137,8 @@ pub(crate) fn say(vendor: u32) {
         .iter()
         .chain(PIPELINE_FIXES)
         .chain(TRANSLATOR_FIXES)
+        .copied()
+        .chain(UMA_TUNING.iter().map(|&(var, what, _)| (var, what)))
         .map(|(var, _)| match std::env::var(var) {
             Ok(v) => format!("{var}={}", v.trim()),
             Err(_) => format!("{var}=default"),
@@ -143,8 +191,35 @@ mod tests {
     }
 
     #[test]
+    fn uma_switches_are_on_by_default_on_an_intel_integrated_gpu_only() {
+        assert!(uma_switch(None, INTEL, true));
+        assert!(uma_switch(Some("auto"), INTEL, true));
+        assert!(!uma_switch(None, INTEL, false), "an Intel discrete card (Arc B580) keeps upstream's behaviour");
+        assert!(!uma_switch(None, AMD, true), "an AMD APU keeps upstream's behaviour");
+        assert!(!uma_switch(None, NVIDIA, false));
+        assert!(!uma_switch(Some("0"), INTEL, true));
+        assert!(uma_switch(Some(" on "), NVIDIA, false));
+    }
+
+    #[test]
+    fn every_uma_switch_stays_runtime_only() {
+        for (var, what, _) in UMA_TUNING {
+            assert!(
+                crate::pipeline::manifest::is_runtime_only(var),
+                "{var} ({what}) must stay in the warm manifest's runtime-only list: it changes no pipeline"
+            );
+        }
+    }
+
+    #[test]
     fn every_fix_is_named_once() {
-        let all: Vec<_> = FIXES.iter().chain(PIPELINE_FIXES).chain(TRANSLATOR_FIXES).collect();
+        let all: Vec<_> = FIXES
+            .iter()
+            .chain(PIPELINE_FIXES)
+            .chain(TRANSLATOR_FIXES)
+            .copied()
+            .chain(UMA_TUNING.iter().map(|&(var, what, _)| (var, what)))
+            .collect();
         for (i, (var, _)) in all.iter().enumerate() {
             assert!(var.starts_with("LARP_"), "{var}");
             assert!(all[i + 1..].iter().all(|(other, _)| other != var), "{var} is listed twice");

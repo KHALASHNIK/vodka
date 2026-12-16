@@ -150,6 +150,11 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_EXPOSURE_WAIT",
     // Which pipeline a list has bound between the title's work (Core Ultra fork, larp #6591).
     "LARP_MESH_REST",
+    // Where buffers and heaps lie on an Intel GPU that shares the PC's memory, and their sizes
+    // (Core Ultra fork, `coreultra::UMA_TUNING`).
+    "LARP_UMA_MAPPED",
+    "LARP_UMA_BUFFER_HEAPS",
+    "LARP_UMA_TEXTURE_BLOCKS",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
     "LARP_WEATHER_FIX",
