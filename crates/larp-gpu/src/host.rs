@@ -2018,6 +2018,10 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
             removed = true;
             text.push_str(&format!("; device removed: {e}"));
             log_removal_context();
+            // DRED's page fault and breadcrumbs, as a submission's own failure reports them: a
+            // removal first seen at a list's reset or close otherwise says neither (Arc B390,
+            // 0.7.6, 2026-12-17).
+            text.push_str(&host.removal_data(&[]));
         }
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
@@ -13553,6 +13557,8 @@ impl HostList {
         if crate::mesh_rest::entry_after_dispatch_only() && !computed {
             return;
         }
+        // The entry draw is a GPU action: the coalesced barriers go first (as for the rest).
+        self.flush_pending_barriers();
         if crate::mesh_rest::record_entry(&self.list) {
             self.mesh_rests.fetch_add(1, Ordering::Relaxed);
         }
@@ -13570,6 +13576,11 @@ impl HostList {
     pub(crate) fn leave_mesh(&self) {
         if !self.mesh_bound.load(Ordering::Relaxed) || !self.mesh_bound.swap(false, Ordering::Relaxed) {
             return;
+        }
+        // A rest that draws is a GPU action: the barriers coalesced so far go first, so its
+        // draw never runs with a target in the layout a pending barrier leaves.
+        if crate::mesh_rest::mode() == crate::mesh_rest::Mode::Draw {
+            self.flush_pending_barriers();
         }
         if crate::mesh_rest::record(&self.list) {
             self.mesh_rests.fetch_add(1, Ordering::Relaxed);
