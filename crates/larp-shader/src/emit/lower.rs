@@ -16284,6 +16284,13 @@ impl<'a> Lower<'a> {
             LOOP_LIMIT => 1 << 12,
             named => named,
         };
+        // A program whose walks are host ray queries keeps a lower one on Intel (`sites::loop_limit_of`),
+        // but in its walks.
+        let hash = super::by_hash::current_hash();
+        let limit = match super::sites::loop_limit_of(hash) {
+            Some(l) if !super::sites::in_walk(hash, self.x.p.blocks[to].offset) => limit.min(l),
+            _ => limit,
+        };
         let limit = self.s.m.i32(limit);
         let over = self.s.m.cmp(c, p, next, limit);
         if super::loop_report() {

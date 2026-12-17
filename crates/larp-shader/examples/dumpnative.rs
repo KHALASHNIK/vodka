@@ -16,7 +16,7 @@ fn main() {
         if !want.contains(&h.as_str()) { continue; }
         println!("==== {h}");
         match larp_shader::emit::translate(c) {
-            Ok(t) => println!("translated: stage {:?} root_cbvs {:?} root_srvs {:?} root_uavs {:?} indexed {:?} user_data {} dxil {}", t.stage, t.root_cbvs, t.root_srvs, t.root_uavs, t.root_indexed_views, t.user_data.len(), t.dxil.len()),
+            Ok(t) => { if let Ok(dir) = std::env::var("DXIL_OUT") { std::fs::write(format!("{dir}/{h}.dxil"), &t.dxil).unwrap(); } println!("translated: stage {:?} root_cbvs {:?} root_srvs {:?} root_uavs {:?} indexed {:?} user_data {} dxil {}", t.stage, t.root_cbvs, t.root_srvs, t.root_uavs, t.root_indexed_views, t.user_data.len(), t.dxil.len()) },
             Err(e) => println!("translate error {e}"),
         }
         if std::env::var_os("NOCODE").is_some() { continue; }

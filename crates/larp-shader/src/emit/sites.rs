@@ -438,7 +438,85 @@ pub(super) fn feed(hash: u64, f: &mut super::by_hash::Feed) -> bool {
     if counted() {
         f.u32(first_ordinal(hash));
     }
+    // (only where it applies, so that every other host's keys stay as they were)
+    if let Some(limit) = loop_limit_of(hash) {
+        f.u64(13);
+        f.u32(limit);
+    }
     true
+}
+
+/// The default of [`loop_limit_of`] on an Intel host.
+pub const INTEL_LOOP_LIMIT: u32 = 64;
+
+/// The iteration limit of every loop of a listed program (one whose walks are host ray
+/// queries), but those of its walks ([`in_walk`]), in place of its stage's (4,096 for compute), where one applies: on an Intel host
+/// under Windows [`INTEL_LOOP_LIMIT`] unless `LARP_RT_LOOP_LIMIT` says otherwise (`0` or `off`:
+/// none; a number: that many; it applies on any host then). On an Arc B390 (driver
+/// 32.0.101.9261) every `*_WithFar` program of the table hung the card at the world's first
+/// frame, with ray tracing on and also against an empty top level: in
+/// `CS_Primary_GatherVBuffer_WithFar` an outer loop (console 0x28a8 to 0x99d4) traces again
+/// while a word it reads stays at 10,000 or more, each pass eight queries, and a lane that
+/// never meets that test runs it to the limit. 64 passes still cover each wave's
+/// non-uniform descriptor loops (at most a pass a lane); a lane the limit stops leaves the
+/// program as at any limit. Part of the program's key (tag 13 in [`feed`]).
+pub fn loop_limit_of(hash: u64) -> Option<u32> {
+    if !listed(hash) {
+        return None;
+    }
+    loop_limit_for(std::env::var("LARP_RT_LOOP_LIMIT").ok().as_deref(), super::host_is_intel())
+}
+
+/// Whether console offset `at` lies in one of program `hash`'s walks (from a site's entry to
+/// its exit): a loop headed there is a host query's `Proceed` loop, which [`loop_limit_of`]
+/// leaves at its stage's limit (a ray through a city meets far more than 64 candidates).
+pub fn in_walk(hash: u64, at: usize) -> bool {
+    TABLE
+        .iter()
+        .find(|e| e.hash == hash)
+        .is_some_and(|e| e.sites.iter().any(|site| site.entry <= at && at < site.exit))
+}
+
+/// [`loop_limit_of`] for a value of `LARP_RT_LOOP_LIMIT` on a host.
+fn loop_limit_for(value: Option<&str>, intel: bool) -> Option<u32> {
+    match value.map(str::trim) {
+        Some("0" | "off") => None,
+        Some(v) if !v.is_empty() => v.parse().ok().filter(|&n: &u32| n > 0).or(intel.then_some(INTEL_LOOP_LIMIT)),
+        _ => intel.then_some(INTEL_LOOP_LIMIT),
+    }
+}
+
+#[cfg(test)]
+mod loop_limit_tests {
+    use super::*;
+
+    #[test]
+    fn listed_programs_loop_at_most_64_times_on_intel_only() {
+        assert_eq!(loop_limit_for(None, true), Some(INTEL_LOOP_LIMIT));
+        assert_eq!(loop_limit_for(Some(""), true), Some(INTEL_LOOP_LIMIT));
+        assert_eq!(loop_limit_for(None, false), None);
+        assert_eq!(loop_limit_for(Some("off"), true), None);
+        assert_eq!(loop_limit_for(Some("0"), true), None);
+        assert_eq!(loop_limit_for(Some("16"), false), Some(16));
+        assert_eq!(loop_limit_for(Some(" 256 "), true), Some(256));
+        assert_eq!(loop_limit_for(Some("x"), true), Some(INTEL_LOOP_LIMIT));
+        assert_eq!(loop_limit_for(Some("x"), false), None);
+    }
+
+    #[test]
+    fn the_hanging_programs_are_listed() {
+        for hash in [0x3592_426e_3e91_42d8, 0x36f0_4a4e_d0ad_1d9b, 0xf22a_76fc_b967_ee59, 0xb58e_b3ca_6ee4_6427] {
+            assert!(listed(hash), "{hash:#x}");
+        }
+        assert!(!listed(0));
+        assert_eq!(loop_limit_of(0), None);
+        // Primary_GatherVBuffer's first walk runs from 0xe60 to 0x1940; its outer loop's header
+        // (0x28a8) is in none.
+        assert!(in_walk(0x3592_426e_3e91_42d8, 0xe60));
+        assert!(in_walk(0x3592_426e_3e91_42d8, 0x1000));
+        assert!(!in_walk(0x3592_426e_3e91_42d8, 0x28a8));
+        assert!(!in_walk(0, 0x1000));
+    }
 }
 
 fn feed_site(f: &mut super::by_hash::Feed, s: &Site) {
