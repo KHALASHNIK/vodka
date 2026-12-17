@@ -98,6 +98,10 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
         "LARP_SKIP_SHADOW_CASTERS",
         "opt-in diagnostic: depth-only draws (shadow casters) do not run",
     ),
+    (
+        "LARP_SKIP_PROGRAMS",
+        "skinned shadow programs skipped (GPU page faults in the driver's memory on the B390; `0` skips none)",
+    ),
 ];
 
 /// The fork's Intel switches that change the host's pipelines (a depth format, a blend): on by

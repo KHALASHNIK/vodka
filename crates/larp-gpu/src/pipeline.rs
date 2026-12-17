@@ -976,24 +976,44 @@ fn parse_skip_names(value: &str) -> Vec<String> {
     value.split(',').map(str::trim).filter(|name| name.len() >= 4).map(str::to_owned).collect()
 }
 
-/// `LARP_SKIP_PROGRAMS=Part,Part` (a diagnostic and stopgap, unset by default; runtime-only):
-/// draws and dispatches of pipelines with a program whose name (`group:Name_hash` in its
-/// container, `crate::cullfirst::program_name`) holds one of the parts do not run, as
-/// `LARP_SKIP_PIPELINES` does by hash. A program of the culling chain is never skipped
-/// (`crate::cullfirst`). On an Arc B390 (2026-12-17) every faulting draw DRED named runs a
-/// skinned mesh program: `MS_VS_LinearDepthPreSkin` (local lights' shadows),
-/// `MS_VS_DepthSkin`, `MSNC_VS_CascadeShadows_drawskinnedTexture`,
+/// `LARP_SKIP_PROGRAMS=Part,Part` (runtime-only): draws and dispatches of pipelines with a
+/// program whose name (`group:Name_hash` in its container, `crate::cullfirst::program_name`)
+/// holds one of the parts do not run, as `LARP_SKIP_PIPELINES` does by hash. A program of the
+/// culling chain is never skipped (`crate::cullfirst`). On an Arc B390 (2026-12-17) every
+/// faulting draw DRED named runs a skinned mesh program: `MS_VS_LinearDepthPreSkin` (local
+/// lights' shadows), `MS_VS_DepthSkin`, `MSNC_VS_CascadeShadows_drawskinnedTexture`,
 /// `MSNC_VS_TrailmapDeformDataSkinned`; the unskinned `MS_VS_TransformD`, the commonest mesh
-/// program in the same lists, never. This names a family without rebuilding.
+/// program in the same lists, never. Without them the B390 ran without a fault where it faulted
+/// within a minute before, so on an Intel host they are skipped by default ([`INTEL_SKIPS`]):
+/// skinned people and animals cast no shadows. `0`, `off` or `none` skips nothing; any other
+/// value is the list.
 fn skip_program_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    let vendor = crate::rt::host_vendor();
+    if vendor == 0 {
+        // Before the host device: nothing is drawn yet, and the default waits for the vendor.
+        return &[];
+    }
     NAMES.get_or_init(|| {
-        let names = parse_skip_names(&std::env::var("LARP_SKIP_PROGRAMS").unwrap_or_default());
+        let names = skip_names_for(std::env::var("LARP_SKIP_PROGRAMS").ok().as_deref(), vendor);
         if !names.is_empty() {
             tracing::warn!(?names, "programs skipped by name: their draws and dispatches do not run (LARP_SKIP_PROGRAMS)");
         }
         names
     })
+}
+
+/// The skinned shadow programs an Intel host skips by default ([`skip_program_names`]).
+pub(crate) const INTEL_SKIPS: &str = "LinearDepthPreSkin,LinearDepthSkin,drawskinned,TrailmapDeformDataSkinned";
+
+/// [`skip_program_names`] for a value of `LARP_SKIP_PROGRAMS` on a host of `vendor`.
+fn skip_names_for(value: Option<&str>, vendor: u32) -> Vec<String> {
+    match value.map(str::trim) {
+        Some("0" | "off" | "none") => Vec::new(),
+        Some(list) if !list.is_empty() => parse_skip_names(list),
+        _ if vendor == crate::coreultra::INTEL => parse_skip_names(INTEL_SKIPS),
+        _ => Vec::new(),
+    }
 }
 
 /// The program name in `container` if it holds one of `parts`.
@@ -1616,6 +1636,23 @@ mod skip_name_tests {
     fn names_are_split_and_short_parts_dropped() {
         assert_eq!(parse_skip_names(" LinearDepthPreSkin, drawskinned ,,ab"), ["LinearDepthPreSkin", "drawskinned"]);
         assert!(parse_skip_names("").is_empty());
+    }
+
+    #[test]
+    fn intel_skips_the_skinned_shadow_programs_by_default() {
+        let intel = crate::coreultra::INTEL;
+        assert_eq!(skip_names_for(None, intel), parse_skip_names(INTEL_SKIPS));
+        assert_eq!(skip_names_for(Some(""), intel), parse_skip_names(INTEL_SKIPS));
+        assert_eq!(skip_names_for(Some("DepthSkin"), intel), ["DepthSkin"]);
+        for off in ["0", "off", " none "] {
+            assert!(skip_names_for(Some(off), intel).is_empty(), "{off}");
+        }
+        assert!(skip_names_for(None, 0x10de).is_empty());
+        assert!(skip_names_for(None, 0x1002).is_empty());
+        let parts = parse_skip_names(INTEL_SKIPS);
+        assert!(program_named(b"\0\x01x:MS_VS_LinearDepthPreSkin_3f6e7b2b_Wrapped\0", &parts).is_some());
+        assert!(program_named(b"\0\x01x:MS_VS_TransformD_c5fd36bb_Wrapped\0", &parts).is_none());
+        assert!(program_named(b"\0\x01x:MS_VS_DepthSkin_c7e5b2fa_Wrapped\0", &parts).is_none());
     }
 
     #[test]
