@@ -583,6 +583,7 @@ pub(crate) fn dispatch(
         unsafe { (api.velocity_scale)(runtime.handle, scale[0], scale[1]) };
         s.velocity_scale = scale;
     }
+    note_pre_exposure(d.pre_exposure);
     let multiplier =
         if d.pre_exposure.is_finite() && d.pre_exposure > 0.0 { 1.0 / d.pre_exposure } else { 1.0 };
     if s.exposure_multiplier != multiplier {
@@ -645,6 +646,30 @@ pub(crate) fn dispatch(
     runtime.state.lock().unwrap_or_else(|e| e.into_inner()).evaluated = true;
     EVALUATED.fetch_add(1, Relaxed);
     Ok(())
+}
+
+/// A line every 150 dispatches with the least and most pre-exposure the title passed in them
+/// (its colour is already multiplied by it): with ray tracing off a room can come out white
+/// with glare, and these say whether the title's exposure is what climbed.
+fn note_pre_exposure(value: f32) {
+    static SEEN: Mutex<(f32, f32, u32, u32)> = Mutex::new((f32::MAX, f32::MIN, 0, 0));
+    let mut s = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if value.is_finite() {
+        s.0 = s.0.min(value);
+        s.1 = s.1.max(value);
+    } else {
+        s.3 += 1;
+    }
+    s.2 += 1;
+    if s.2 >= 150 {
+        tracing::info!(
+            least = s.0,
+            most = s.1,
+            not_finite = s.3,
+            "XeSS: the title's pre-exposure over the last 150 dispatches"
+        );
+        *s = (f32::MAX, f32::MIN, 0, 0);
+    }
 }
 
 /// The XeSS part of the upscaler's report line (diagnostics builds).
