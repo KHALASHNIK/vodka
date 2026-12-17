@@ -14,6 +14,7 @@
   - the retire lag;
   - the mesh output cap, now only where upstream's linked-output trim still exceeds 32 KiB;
   - translator threads counted on the main cores.
+- **Arc B390 shadow-pass faults (2026-12-17):** the mesh rest is drawn (`LARP_MESH_REST=draw`) and the mesh entry is on (`LARP_MESH_ENTRY`) by default on Intel, as in the 0.7.1 build's notes below. Upstream's sun-tile guard (#2571) already covers Intel in 0.7.6: the two 16x16 sun-tile programs run unpromoted, against black tiles in sunlight.
 - **Thread placement:** P- and E-core widening (`LARP_CORES_MIN`) and the low-power island count now sit in upstream's new `Placement`. The fork's `LARP_CORES=fastest` mode is gone; `LARP_CORES_MIN=0` keeps the fastest cores alone instead.
 - **Launcher:** upstream's restructured launcher (`process/environment.rs`, the new PC Setup and hardware detection). `rt` "off" and the automatic texture sharpness modes carry over. The fork's integrated-GPU advice and the Power fix button in PC Setup do not; the Core Ultra helper still applies the tuning.
 
