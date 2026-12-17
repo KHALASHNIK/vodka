@@ -5463,8 +5463,9 @@ impl State {
         }
         self.host_rests = rests;
         self.host_pipeline = 0;
-        // Only a rest that draws sets its root signature and topology (`mesh_rest::record`).
-        if crate::mesh_rest::mode() == crate::mesh_rest::Mode::Draw {
+        // Only a rest that draws sets its root signature and topology (`mesh_rest::record`,
+        // and every entry draw, `mesh_rest::record_entry`).
+        if crate::mesh_rest::mode() == crate::mesh_rest::Mode::Draw || crate::mesh_rest::entry_on() {
             self.host_roots[0] = 0;
             self.host_topology = None;
             if self.topology_set {
@@ -5500,6 +5501,9 @@ impl State {
         // another host: its lists never note a mesh bind.)
         if !p.mesh || self.host_heaps != self.heaps {
             list.leave_mesh();
+        }
+        if p.mesh {
+            list.enter_mesh();
         }
         self.rested(list);
         // Heaps first: a root signature with directly indexed heaps must be

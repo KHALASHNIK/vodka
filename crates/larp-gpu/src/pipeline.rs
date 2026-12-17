@@ -1039,7 +1039,30 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {
-    !this.is_null() && skipped_shader(&pipeline(this).shaders).is_some()
+    !this.is_null()
+        && (skipped_shader(&pipeline(this).shaders).is_some()
+            || (skip_shadow_casters() && peek_host_pipeline(this).is_some_and(|p| p.depth_only)))
+}
+
+/// `LARP_SKIP_SHADOW_CASTERS=1` (a diagnostic, off by default; runtime-only): draws of
+/// pipelines that write depth and no render target (shadow casters, depth prepasses) do not
+/// run. On an Arc B390 the card faulted in the driver's own memory while lists of shadow
+/// casters ran (paraboloid light shadows behind `BatchCullMeshlets_ParaboloidShadows`, DRED,
+/// 2026-12-15 and 2026-12-17): a run without them that does not fault names the shadow
+/// passes. The picture loses its shadows, and a title that draws its world after a depth
+/// prepass may lose more.
+fn skip_shadow_casters() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("LARP_SKIP_SHADOW_CASTERS").ok().as_deref().map(str::trim),
+            Some("1" | "on")
+        );
+        if on {
+            tracing::warn!("shadow casters skipped: depth-only draws do not run (LARP_SKIP_SHADOW_CASTERS, a diagnostic)");
+        }
+        on
+    })
 }
 
 /// Says once for each pipeline, in any build, why a draw or dispatch of `this` did not run on

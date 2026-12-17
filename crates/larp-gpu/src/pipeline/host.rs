@@ -108,6 +108,12 @@ impl GraphicsState {
     /// shadow cache never commits with dropped casters for the first 15–30 s
     /// of play; fullscreen lighting, post-processing, and UI also stay
     /// synchronous.
+    /// Whether this pipeline writes depth and no render target: a shadow caster or a depth
+    /// prepass (`HostPipeline::depth_only`).
+    pub(crate) fn is_depth_only(&self) -> bool {
+        self.depth_format != DXGI_FORMAT_UNKNOWN && self.targets.NumRenderTargets == 0
+    }
+
     pub(crate) fn is_depth_tested_geometry(&self) -> bool {
         self.depth.DepthEnable.as_bool()
             && self.depth_format != DXGI_FORMAT_UNKNOWN
@@ -967,6 +973,9 @@ pub(crate) struct HostPipeline {
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
     /// Precomputed `(root_param, dword_index)` for `USER_GROUP_BASE` on compute pipelines.
     pub(crate) group_base: Option<(u32, u32)>,
+    /// A graphics pipeline that writes depth and no render target (a shadow caster or a
+    /// depth prepass): what `LARP_SKIP_SHADOW_CASTERS` drops (`crate::pipeline::is_skipped`).
+    pub(crate) depth_only: bool,
 }
 
 /// The sun-tile depth pass and classifier can misclassify whole 16x16 tiles
@@ -1705,6 +1714,7 @@ impl HostPipeline {
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
                 group_base,
+                depth_only: false,
             });
         }
         let Some(g) = g else {
@@ -1772,6 +1782,7 @@ impl HostPipeline {
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
                 group_base: None,
+                depth_only: g.is_depth_only(),
             });
         }
 
@@ -1925,6 +1936,7 @@ impl HostPipeline {
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
             group_base: None,
+            depth_only: g.is_depth_only(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {

@@ -27,6 +27,11 @@
 - **No-op blend on masked-off targets on Intel** (`LARP_INTEL_NOOP_BLEND`), from the same PR: Intel's shader compiler crashes compiling a pixel program with `discard` into a pipeline whose non-integer target has a zero write mask. Such a target now blends `0 * src + 1 * dst` with every channel written, which keeps the output live and leaves its pixels as they were. Unbound slots are left alone. Both switches are in `coreultra::PIPELINE_FIXES`, tested to stay out of the warm manifest's runtime-only list.
 - The Windows build of a branch other than `core-ultra-0.7.1`, `0.7.0` or `0.6.3` commits its package to `core-ultra-binaries-<branch>`, so a test build never replaces the tuned build on `core-ultra-binaries`.
 
+### Test switches for the shadow-pass faults on the Arc B390 (2026-12-17)
+- On the Arc B390 (driver 32.0.101.9261) the card faults in the driver's own `0x8000...` memory while lists of shadow casters run: cull dispatches (`BatchCullInitArgs`, `BatchCullMeshlets_ParaboloidShadows`), then depth-only mesh draws (DRED, 2026-12-15 to 2026-12-17). A run whose pipelines were all compiled again, with no cached blob and no driver cache, faulted the same way 28 s in. Two runtime-only switches, both off by default, test it:
+- `LARP_MESH_ENTRY=1`: before a list goes on to mesh draws from other work, the rest pipeline of `LARP_MESH_REST` draws its one clipped point, so the driver leaves compute or a vertex pipeline at a draw of its own. `LARP_MESH_REST` covers leaving a mesh pipeline; this covers going into one.
+- `LARP_SKIP_SHADOW_CASTERS=1` (a diagnostic): draws of pipelines that write depth and no render target do not run. The picture loses its shadows. A run that does not fault without them names the shadow passes.
+
 ### Copies with a promoted 16-bit depth texture skipped (2026-12-16)
 - A 16-bit depth texture made 32-bit (`LARP_INTEL_DEPTH16_AS_32`) counts as a stand-in (`stands_in`). The host skips copies between it and 16-bit texels (said once), as it does for a stand-in target. The texel widths differ, so such a copy is invalid on the GPU.
 
