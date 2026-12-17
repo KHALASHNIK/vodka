@@ -11,8 +11,9 @@
 //!
 //! `LARP_MESH_REST`: `off`/`0` (never), `bind`/`1`/`on` (bind the rest pipeline), `draw`/`2`
 //! (bind it and draw one clipped point, for drivers that only take in a pipeline at a draw).
-//! Default: `bind` on an Intel adapter under Windows (the Arc B390 included: by vendor, not by
-//! Battlemage device IDs), `off` on every other host, where a list never notes a mesh bind and
+//! Default: `draw` on an Intel adapter under Windows (the Arc B390 included: by vendor, not by
+//! Battlemage device IDs; `bind` alone did not stop the B390's faults, see [`entry_on`]), `off`
+//! on every other host, where a list never notes a mesh bind and
 //! nothing here is recorded. Runtime-only: it changes no translation and no pipeline of the
 //! title's.
 
@@ -43,7 +44,7 @@ pub(crate) fn mode_for(value: Option<&str>, intel_windows: bool) -> Mode {
         Some("off" | "0" | "false") => Mode::Off,
         Some("bind" | "1" | "on" | "true") => Mode::Bind,
         Some("draw" | "2") => Mode::Draw,
-        _ if intel_windows => Mode::Bind,
+        _ if intel_windows => Mode::Draw,
         _ => Mode::Off,
     }
 }
@@ -69,17 +70,22 @@ pub(crate) fn mode() -> Mode {
     })
 }
 
-/// `LARP_MESH_ENTRY=1` (off by default; runtime-only): before a list goes on to mesh draws
+/// `LARP_MESH_ENTRY` (on by default on an Intel adapter under Windows, `0`/`off` turns it off;
+/// on for `1` anywhere; runtime-only): before a list goes on to mesh draws
 /// from other work (the culling dispatches that write their indirect records, a copy, a
 /// barrier, the list's start), the rest pipeline draws its one clipped point, so the driver
 /// leaves compute or a vertex pipeline at a draw of its own and not at the first mesh draw.
 /// The rest above covers leaving a mesh pipeline; this covers going into one. On an Arc B390
 /// (driver 32.0.101.9261) every list that faulted in the driver's `0x8000...` range ran
-/// culling dispatches and then mesh draws (DRED, 2026-12-15, 2026-12-16, 2026-12-17).
+/// culling dispatches and then mesh draws (DRED, 2026-12-15, 2026-12-16, 2026-12-17), 15 s to
+/// 12 min into play. With this and `LARP_MESH_REST=draw` it ran 15 minutes without a fault
+/// (2026-12-17), at a cost in GPU time.
 pub(crate) fn entry_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = entry_on_for(std::env::var("LARP_MESH_ENTRY").ok().as_deref());
+        let intel_windows =
+            crate::rt::host_vendor() == crate::coreultra::INTEL && !crate::host::on_wine();
+        let on = entry_on_for(std::env::var("LARP_MESH_ENTRY").ok().as_deref(), intel_windows);
         if on {
             tracing::info!("mesh draws are entered by a draw of the rest pipeline (LARP_MESH_ENTRY)");
         }
@@ -87,9 +93,15 @@ pub(crate) fn entry_on() -> bool {
     })
 }
 
-/// [`entry_on`] for a value of `LARP_MESH_ENTRY`: on for `1`, `on` or `draw`.
-fn entry_on_for(value: Option<&str>) -> bool {
-    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "on" | "draw" | "true"))
+/// [`entry_on`] for a value of `LARP_MESH_ENTRY` on a host (`intel_windows`: an Intel adapter,
+/// not under Wine): on for `1`, `on` or `draw`, off for `0`, `off` or `false`, else the host's
+/// default.
+fn entry_on_for(value: Option<&str>, intel_windows: bool) -> bool {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "draw" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => intel_windows,
+    }
 }
 
 /// Records the rest pipeline and its clipped point into `list` ahead of a mesh pipeline
@@ -219,23 +231,28 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList) -> bool {
 mod tests {
     use super::{Mode, entry_on_for, mode_for};
 
-    /// The entry draw is off unless asked for, on any host.
+    /// The entry draw is on by default on an Intel adapter under Windows only; a value wins on
+    /// any host.
     #[test]
-    fn the_entry_draw_is_off_unless_asked() {
-        assert!(!entry_on_for(None));
-        for off in ["0", "off", "", "bind"] {
-            assert!(!entry_on_for(Some(off)), "{off}");
-        }
-        for on in ["1", " on ", "DRAW", "true"] {
-            assert!(entry_on_for(Some(on)), "{on}");
+    fn the_entry_draw_is_on_by_default_on_intel_under_windows_only() {
+        assert!(entry_on_for(None, true));
+        assert!(entry_on_for(Some("auto"), true));
+        assert!(!entry_on_for(None, false));
+        for intel in [false, true] {
+            for off in ["0", "off", "FALSE"] {
+                assert!(!entry_on_for(Some(off), intel), "{off}");
+            }
+            for on in ["1", " on ", "DRAW", "true"] {
+                assert!(entry_on_for(Some(on), intel), "{on}");
+            }
         }
     }
 
     /// On by default on an Intel adapter under Windows only; a value wins on any host.
     #[test]
     fn the_rest_is_bound_by_default_on_intel_under_windows_only() {
-        assert_eq!(mode_for(None, true), Mode::Bind);
-        assert_eq!(mode_for(Some("auto"), true), Mode::Bind);
+        assert_eq!(mode_for(None, true), Mode::Draw);
+        assert_eq!(mode_for(Some("auto"), true), Mode::Draw);
         assert_eq!(mode_for(None, false), Mode::Off);
         for (value, mode) in [
             ("0", Mode::Off),
