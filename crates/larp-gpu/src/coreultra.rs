@@ -100,7 +100,11 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
     ),
     (
         "LARP_SKIP_PROGRAMS",
-        "skinned shadow programs skipped (GPU page faults in the driver's memory on the B390; `0` skips none)",
+        "skinned shadow programs skipped (GPU page faults in the driver's memory on the B390), and the ray-traced programs that hang it (`*_WithFar`, `CS_RTDistantShadowTrace*`); `0` skips none",
+    ),
+    (
+        "LARP_DROP_UNBUILT_RT",
+        "0 on Intel: ray-traced shadow programs run against the empty top level, so lamps light rooms with ray tracing off (dropped, they left every lamp shadowed)",
     ),
     (
         "LARP_GRADE",

@@ -1462,14 +1462,18 @@ pub(crate) fn host_vendor() -> u32 {
 
 /// Whether dispatches over structures nothing has built are dropped: a trace of a top level
 /// still waiting for its first build, and a walk of the console's structures, which nothing
-/// builds ([`walks_unbuilt`]). GPUs whose lanes run in step (Radeon, Intel Arc) can hang in
-/// them; NVIDIA keeps upstream's empty-TLAS fallback. `LARP_DROP_UNBUILT_RT=1|0` decides;
-/// else `LARP_RT_UNBUILT=skip|run` (this fork's earlier switch); else the vendor.
+/// builds ([`walks_unbuilt`]). Radeons can hang in them; NVIDIA keeps upstream's empty-TLAS
+/// fallback, and so does an Intel host since 2026-12-17: the programs that hang an Arc B390
+/// against the empty top level are skipped by name there (`pipeline::INTEL_SKIPS`), and the
+/// ray-traced shadow programs left run against it, so their rays miss and the lamps light
+/// the rooms. Dropped, those dispatches left every lamp shadowed: interiors came out black.
+/// `LARP_DROP_UNBUILT_RT=1|0` decides; else `LARP_RT_UNBUILT=skip|run` (this fork's earlier
+/// switch); else the vendor.
 fn drop_unbuilt() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let vendor = HOST_VENDOR.load(Ordering::Relaxed);
-        let lockstep = matches!(vendor, 0x1002 | 0x8086) || larp_shader::emit::host_is_amd();
+        let lockstep = vendor == 0x1002 || larp_shader::emit::host_is_amd();
         let asked = std::env::var("LARP_DROP_UNBUILT_RT").ok();
         let older = std::env::var("LARP_RT_UNBUILT").ok();
         let on = drop_unbuilt_for(lockstep, asked.as_deref(), older.as_deref());

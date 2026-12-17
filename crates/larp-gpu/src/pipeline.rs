@@ -985,8 +985,12 @@ fn parse_skip_names(value: &str) -> Vec<String> {
 /// `MSNC_VS_TrailmapDeformDataSkinned`; the unskinned `MS_VS_TransformD`, the commonest mesh
 /// program in the same lists, never. Without them the B390 ran without a fault where it faulted
 /// within a minute before, so on an Intel host they are skipped by default ([`INTEL_SKIPS`]):
-/// skinned people and animals cast no shadows. `0`, `off` or `none` skips nothing; any other
-/// value is the list.
+/// skinned people and animals cast no shadows. The same default skips the ray-traced programs
+/// that hang the B390 even against an empty top level: every `*_WithFar` program (the global
+/// illumination's) and the `CS_RTDistantShadowTrace` family. With those out of the way an Intel
+/// host runs the remaining ray-traced shadow programs against the empty top level
+/// (`crate::rt` `drop_unbuilt`), so their rays miss and the lamps light the rooms. `0`, `off`
+/// or `none` skips nothing; any other value is the list.
 fn skip_program_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
     let vendor = crate::rt::host_vendor();
@@ -1003,8 +1007,10 @@ fn skip_program_names() -> &'static [String] {
     })
 }
 
-/// The skinned shadow programs an Intel host skips by default ([`skip_program_names`]).
-pub(crate) const INTEL_SKIPS: &str = "LinearDepthPreSkin,LinearDepthSkin,drawskinned,TrailmapDeformDataSkinned";
+/// The programs an Intel host skips by default ([`skip_program_names`]): the skinned shadow
+/// programs, then the ray-traced ones that hang the B390.
+pub(crate) const INTEL_SKIPS: &str =
+    "LinearDepthPreSkin,LinearDepthSkin,drawskinned,TrailmapDeformDataSkinned,WithFar,RTDistantShadowTrace";
 
 /// [`skip_program_names`] for a value of `LARP_SKIP_PROGRAMS` on a host of `vendor`.
 fn skip_names_for(value: Option<&str>, vendor: u32) -> Vec<String> {
@@ -1652,6 +1658,9 @@ mod skip_name_tests {
         let parts = parse_skip_names(INTEL_SKIPS);
         assert!(program_named(b"\0\x01x:MS_VS_LinearDepthPreSkin_3f6e7b2b_Wrapped\0", &parts).is_some());
         assert!(program_named(b"\0\x01x:MS_VS_TransformD_c5fd36bb_Wrapped\0", &parts).is_none());
+        assert!(program_named(b"\0\x01x:CS_Primary_GatherVBuffer_WithFar_cc76bb5a\0", &parts).is_some());
+        assert!(program_named(b"\0\x01x:CS_RTDistantShadowTraceLeakPlug32_Tiled_d6296256\0", &parts).is_some());
+        assert!(program_named(b"\0\x01x:CS_RaytraceShadows_Mixed_22f3acbc\0", &parts).is_none());
         assert!(program_named(b"\0\x01x:MS_VS_DepthSkin_c7e5b2fa_Wrapped\0", &parts).is_none());
     }
 
