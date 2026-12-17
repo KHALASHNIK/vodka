@@ -1289,5 +1289,9 @@ export default {
   "Matched": "맞춤",
   "Strong": "강하게",
   "P-cores only": "P코어만",
-  "Windows decides": "Windows가 결정"
+  "Windows decides": "Windows가 결정",
+  "Dark area lift": "어두운 영역 밝게",
+  "Bright area roll-off": "밝은 영역 완화",
+  "Brightens dark rooms when ray tracing is off. Changes live.": "레이 트레이싱이 꺼져 있을 때 어두운 실내를 밝게 합니다. 바로 적용됩니다.",
+  "Tones down a glaring sky. Changes live.": "눈부신 하늘을 누그러뜨립니다. 바로 적용됩니다."
 } satisfies Record<string, string>

@@ -1318,5 +1318,9 @@ export default {
   "Matched": "匹配",
   "Strong": "強",
   "P-cores only": "僅 P 核心",
-  "Windows decides": "由 Windows 決定"
+  "Windows decides": "由 Windows 決定",
+  "Dark area lift": "暗部提亮",
+  "Bright area roll-off": "亮部柔化",
+  "Brightens dark rooms when ray tracing is off. Changes live.": "關閉光線追蹤時提亮昏暗的室內。即時生效。",
+  "Tones down a glaring sky. Changes live.": "減弱刺眼的天空。即時生效。"
 } satisfies Record<string, string>

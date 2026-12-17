@@ -1333,5 +1333,9 @@ export default {
   "Matched": "Согласованная",
   "Strong": "Сильная",
   "P-cores only": "Только P-ядра",
-  "Windows decides": "Решает Windows"
+  "Windows decides": "Решает Windows",
+  "Dark area lift": "Осветление тёмных участков",
+  "Bright area roll-off": "Смягчение ярких участков",
+  "Brightens dark rooms when ray tracing is off. Changes live.": "Осветляет тёмные помещения при выключенной трассировке лучей. Применяется сразу.",
+  "Tones down a glaring sky. Changes live.": "Смягчает слепящее небо. Применяется сразу."
 } satisfies Record<string, string>

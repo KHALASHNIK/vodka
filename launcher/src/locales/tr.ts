@@ -1074,5 +1074,9 @@ export default {
   "Matched": "Eşleşen",
   "Strong": "Güçlü",
   "P-cores only": "Yalnızca P çekirdekleri",
-  "Windows decides": "Windows karar verir"
+  "Windows decides": "Windows karar verir",
+  "Dark area lift": "Karanlık alanları aydınlat",
+  "Bright area roll-off": "Parlak alanları yumuşat",
+  "Brightens dark rooms when ray tracing is off. Changes live.": "Işın izleme kapalıyken karanlık odaları aydınlatır. Anında uygulanır.",
+  "Tones down a glaring sky. Changes live.": "Göz alan gökyüzünü yumuşatır. Anında uygulanır."
 } satisfies Record<string, string>

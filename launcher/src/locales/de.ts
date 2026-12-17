@@ -1074,5 +1074,9 @@ export default {
   "Matched": "Angepasst",
   "Strong": "Stark",
   "P-cores only": "Nur P-Kerne",
-  "Windows decides": "Windows entscheidet"
+  "Windows decides": "Windows entscheidet",
+  "Dark area lift": "Dunkle Bereiche aufhellen",
+  "Bright area roll-off": "Helle Bereiche abmildern",
+  "Brightens dark rooms when ray tracing is off. Changes live.": "Hellt dunkle Räume auf, wenn Raytracing aus ist. Wirkt sofort.",
+  "Tones down a glaring sky. Changes live.": "Mildert einen blendenden Himmel. Wirkt sofort."
 } satisfies Record<string, string>

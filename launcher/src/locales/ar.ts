@@ -1074,5 +1074,9 @@ export default {
   "Matched": "متوافق",
   "Strong": "قوي",
   "P-cores only": "أنوية P فقط",
-  "Windows decides": "يقرر Windows"
+  "Windows decides": "يقرر Windows",
+  "Dark area lift": "تفتيح المناطق المظلمة",
+  "Bright area roll-off": "تخفيف المناطق الساطعة",
+  "Brightens dark rooms when ray tracing is off. Changes live.": "يضيء الغرف المظلمة عند إيقاف تتبع الأشعة. يتغيّر فورًا.",
+  "Tones down a glaring sky. Changes live.": "يخفف وهج السماء. يتغيّر فورًا."
 } satisfies Record<string, string>
