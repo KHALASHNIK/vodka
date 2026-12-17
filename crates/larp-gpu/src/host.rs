@@ -2840,6 +2840,9 @@ pub(crate) struct HostList {
     /// How often `crate::mesh_rest` replaced a mesh pipeline on this list: a draw state that
     /// saw another count binds its pipeline again (`draw::State::rested`).
     mesh_rests: std::sync::atomic::AtomicU64,
+    /// A compute pipeline was bound on this list since its last mesh or vertex pipeline
+    /// (`LARP_MESH_ENTRY=dispatch`, `crate::mesh_rest::entry_after_dispatch_only`).
+    computed: std::sync::atomic::AtomicBool,
     /// How often the last use of a texture the list names changed
     /// ([`HostList::uses_key`]), and how often to one that writes it
     /// ([`HostList::texture_writes`]).
@@ -8338,6 +8341,7 @@ impl Host {
                 pass_state: std::sync::atomic::AtomicBool::new(false),
                 mesh_bound: std::sync::atomic::AtomicBool::new(false),
                 mesh_rests: std::sync::atomic::AtomicU64::new(0),
+                computed: std::sync::atomic::AtomicBool::new(false),
                 uses_changed: std::sync::atomic::AtomicU64::new(0),
                 texture_writes: std::sync::atomic::AtomicU64::new(0),
                 behind: OnceLock::new(),
@@ -13544,9 +13548,21 @@ impl HostList {
         if !crate::mesh_rest::entry_on() || self.mesh_bound.load(Ordering::Relaxed) {
             return;
         }
+        // With `LARP_MESH_ENTRY=dispatch`, only a list whose last pipeline was a compute one.
+        let computed = self.computed.swap(false, Ordering::Relaxed);
+        if crate::mesh_rest::entry_after_dispatch_only() && !computed {
+            return;
+        }
         if crate::mesh_rest::record_entry(&self.list) {
             self.mesh_rests.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// A pipeline is about to be bound on this list: whether it is a compute one
+    /// (`LARP_MESH_ENTRY=dispatch`, [`HostList::enter_mesh`]). A vertex pipeline in between
+    /// leaves compute at a draw of its own, so it clears the note as a mesh entry does.
+    pub(crate) fn compute_bound(&self, compute: bool) {
+        self.computed.store(compute, Ordering::Relaxed);
     }
 
     /// If a mesh pipeline is bound, replaces it with the plain vertex rest pipeline

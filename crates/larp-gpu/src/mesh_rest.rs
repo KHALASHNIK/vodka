@@ -93,12 +93,32 @@ pub(crate) fn entry_on() -> bool {
     })
 }
 
+/// `LARP_MESH_ENTRY=dispatch`: the entry draw only where the list's work since its last mesh
+/// draw ended with a compute dispatch (`HostList::compute_bound`), the cull-then-draw order of
+/// every list that faulted, and not after copies, clears or barriers alone. Fewer entry draws,
+/// so less GPU time lost to them, if the dispatches are what the driver needs leaving.
+pub(crate) fn entry_after_dispatch_only() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let only = entry_dispatch_for(std::env::var("LARP_MESH_ENTRY").ok().as_deref());
+        if only {
+            tracing::info!("mesh entry draws only after a compute dispatch (LARP_MESH_ENTRY=dispatch)");
+        }
+        only
+    })
+}
+
+/// [`entry_after_dispatch_only`] for a value of `LARP_MESH_ENTRY`.
+fn entry_dispatch_for(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("dispatch"))
+}
+
 /// [`entry_on`] for a value of `LARP_MESH_ENTRY` on a host (`intel_windows`: an Intel adapter,
 /// not under Wine): on for `1`, `on` or `draw`, off for `0`, `off` or `false`, else the host's
 /// default.
 fn entry_on_for(value: Option<&str>, intel_windows: bool) -> bool {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "on" | "draw" | "true") => true,
+        Some("1" | "on" | "draw" | "true" | "dispatch") => true,
         Some("0" | "off" | "false") => false,
         _ => intel_windows,
     }
@@ -229,7 +249,7 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, entry_on_for, mode_for};
+    use super::{Mode, entry_dispatch_for, entry_on_for, mode_for};
 
     /// The entry draw is on by default on an Intel adapter under Windows only; a value wins on
     /// any host.
@@ -242,9 +262,18 @@ mod tests {
             for off in ["0", "off", "FALSE"] {
                 assert!(!entry_on_for(Some(off), intel), "{off}");
             }
-            for on in ["1", " on ", "DRAW", "true"] {
+            for on in ["1", " on ", "DRAW", "true", "dispatch"] {
                 assert!(entry_on_for(Some(on), intel), "{on}");
             }
+        }
+    }
+
+    /// Only `dispatch` limits the entry draw to lists coming from a compute dispatch.
+    #[test]
+    fn the_entry_draw_follows_dispatches_only_when_asked() {
+        assert!(entry_dispatch_for(Some(" Dispatch ")));
+        for other in [None, Some("1"), Some("draw"), Some("0")] {
+            assert!(!entry_dispatch_for(other), "{other:?}");
         }
     }
 

@@ -5504,6 +5504,8 @@ impl State {
         }
         if p.mesh {
             list.enter_mesh();
+        } else {
+            list.compute_bound(compute);
         }
         self.rested(list);
         // Heaps first: a root signature with directly indexed heaps must be
