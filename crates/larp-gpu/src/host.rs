@@ -13559,6 +13559,11 @@ impl HostList {
         }
         // The entry draw is a GPU action: the coalesced barriers go first (as for the rest).
         self.flush_pending_barriers();
+        if crate::mesh_rest::entry_barrier() {
+            // A barrier, not a draw: the list's pipeline and roots stay as they are.
+            crate::mesh_rest::record_entry_barrier(&self.list7);
+            return;
+        }
         if crate::mesh_rest::record_entry(&self.list) {
             self.mesh_rests.fetch_add(1, Ordering::Relaxed);
         }

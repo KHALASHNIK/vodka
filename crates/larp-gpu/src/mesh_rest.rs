@@ -108,9 +108,48 @@ pub(crate) fn entry_after_dispatch_only() -> bool {
     })
 }
 
-/// [`entry_after_dispatch_only`] for a value of `LARP_MESH_ENTRY`.
+/// [`entry_after_dispatch_only`] for a value of `LARP_MESH_ENTRY`: `dispatch`, and `barrier`
+/// (which also enters only after a compute pipeline).
 fn entry_dispatch_for(value: Option<&str>) -> bool {
-    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("dispatch"))
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("dispatch" | "barrier"))
+}
+
+/// `LARP_MESH_ENTRY=barrier` (a test): where the list goes from a compute pipeline to mesh
+/// draws, a global barrier of everything before against everything after is recorded instead
+/// of the entry draw. The B390 faulted with the entry and rest draws on as well (2026-12-17,
+/// two runs, 30 to 50 s in; one earlier run of 19 minutes had a GPU three to twenty times
+/// slower than usual): a fault that a full barrier there stops is a missing order between the
+/// culling dispatches and the draws that read what they wrote.
+pub(crate) fn entry_barrier() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = matches!(
+            std::env::var("LARP_MESH_ENTRY").ok().map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+            Some("barrier")
+        );
+        if on {
+            tracing::info!("mesh draws after a compute pipeline are entered by a full global barrier (LARP_MESH_ENTRY=barrier)");
+        }
+        on
+    })
+}
+
+/// Records [`entry_barrier`]'s global barrier into `list7`.
+pub(crate) fn record_entry_barrier(list7: &ID3D12GraphicsCommandList7) {
+    let all = D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC_ALL,
+        SyncAfter: D3D12_BARRIER_SYNC_ALL,
+        AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+        AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_GLOBAL,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &all },
+    };
+    // SAFETY: an open list; the barrier outlives the call.
+    unsafe { list7.Barrier(&[group]) };
+    RESTS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// [`entry_on`] for a value of `LARP_MESH_ENTRY` on a host (`intel_windows`: an Intel adapter,
@@ -118,7 +157,7 @@ fn entry_dispatch_for(value: Option<&str>) -> bool {
 /// default.
 fn entry_on_for(value: Option<&str>, intel_windows: bool) -> bool {
     match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "on" | "draw" | "true" | "dispatch") => true,
+        Some("1" | "on" | "draw" | "true" | "dispatch" | "barrier") => true,
         Some("0" | "off" | "false") => false,
         _ => intel_windows,
     }
