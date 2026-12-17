@@ -33,10 +33,10 @@ SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
-    // flags & 4: the grade ([`Grade`]): the shadows' gain and its knee, the highlights' knee
-    // and their shoulder.
-    float lift;
-    float lift_knee;
+    // flags & 4: the grade ([`Grade`]): the toe's height and width, the highlights' knee and
+    // their shoulder.
+    float toe;
+    float toe_width;
     float roll_knee;
     float roll_c;
 };
@@ -55,12 +55,12 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
-// The grade's tone curve on a display-encoded luma `y` ([`Grade::curve`] is the same on the
-// CPU): dark tones gain up to 1 + lift, falling off past lift_knee; above roll_knee a
-// shoulder brings white down to 1 / (1 + roll_c (1 - roll_knee)) of its height.
+// The grade's tone curve on a display-encoded luma `y` in [0, 1] ([`Grade::curve`] is the
+// same on the CPU): a toe lifts the dark end (black stays black), and above roll_knee a
+// shoulder brings white down to roll_knee + (1 - roll_knee) / (1 + roll_c (1 - roll_knee)).
 float graded(float y) {
-    float k = lift_knee / (lift_knee + y);
-    y = y + lift * y * k * k;
+    float d = 1.0 - y;
+    y = y + toe * (1.0 - exp(-y / toe_width)) * d * d * d;
     if (y > roll_knee) {
         float over = y - roll_knee;
         y = roll_knee + over / (1.0 + roll_c * over);
@@ -301,7 +301,7 @@ pub(crate) fn record_graded(
     viewed: DXGI_FORMAT,
 ) -> bool {
     let Some(grade) = grade() else { return false };
-    draw(host, list, back, size, format, plane, viewed, false, Some(grade))
+    draw(host, list, back, size, format, plane, viewed, false, Some(&grade))
 }
 
 /// Whether the present can draw the scene graded into a back buffer of `format` ([`grade`] on,
@@ -313,19 +313,23 @@ pub(crate) fn can_grade(host: &crate::host::Host, format: DXGI_FORMAT) -> bool {
         && pass(&host.device).is_some_and(|pass| pass.pipeline(&host.device, format, false).is_some())
 }
 
-/// The present's grade of the scene (`LARP_GRADE`): a tone curve on the picture the title
-/// made, its luma's dark end lifted and its white end brought down a little, hues kept. It
-/// stands in for the bounce light that ray-traced lighting adds: with that off (an Intel
-/// host's `LARP_RT=off`, where the programs that trace it hang the card), rooms lit only
-/// through windows are near black while the sky is as bright as ever. Drawn in place of the
-/// present's copy, so it costs one full-screen draw in place of one copy, and only on the
-/// scene: the interface planes are laid over it as they are.
+/// The present's grade of the scene: a tone curve on the picture the title made, its luma's
+/// dark end lifted and its white end brought down a little, hues kept. It stands in for the
+/// bounce light that ray-traced lighting adds: with that off (an Intel host's `LARP_RT=off`,
+/// where the programs that trace it hang the card), rooms lit only through windows are near
+/// black while the sky is as bright as ever. Drawn in place of the present's copy, so it costs
+/// one full-screen draw in place of one copy, and only on the scene: the interface planes are
+/// laid over it as they are.
+///
+/// The dark end is a toe, `y + toe (1 - e^(-y / toe_width)) (1 - y)^3`: its slope at black is
+/// 1 + toe / toe_width (6.25 at the default), so tones a gain could not raise (a room at 1 to
+/// 2 % of white) come up to 5 to 8 %, while black stays black and the middle barely moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Grade {
-    /// The darkest tones' gain less one.
-    lift: f32,
-    /// The luma where the gain has fallen to a quarter of its most.
-    lift_knee: f32,
+    /// How much the toe adds at most.
+    toe: f32,
+    /// The luma over which the toe rises.
+    toe_width: f32,
     /// The luma above which the shoulder starts.
     roll_knee: f32,
     /// The shoulder's strength.
@@ -333,12 +337,13 @@ pub(crate) struct Grade {
 }
 
 impl Grade {
-    /// The luma where the shadows' gain falls off, and where the shoulder starts.
-    const LIFT_KNEE: f32 = 0.1;
+    const TOE_WIDTH: f32 = 0.02;
+    /// What the toe adds at most at a shadows strength of 1.
+    const TOE_MOST: f32 = 0.15;
     const ROLL_KNEE: f32 = 0.55;
 
-    /// From the two strengths, 0 to 1: `shadows` 1 gains the darkest tones 2.5 times more
-    /// (3.5 times in all), `highlights` 1 brings white to 0.85.
+    /// From the two strengths, 0 to 1: `shadows` 1 adds up to 0.15 to the dark tones,
+    /// `highlights` 1 brings white to 0.85.
     fn of(shadows: f32, highlights: f32) -> Option<Grade> {
         let shadows = if shadows.is_finite() { shadows.clamp(0.0, 1.0) } else { 0.0 };
         let highlights = if highlights.is_finite() { highlights.clamp(0.0, 1.0) } else { 0.0 };
@@ -349,14 +354,13 @@ impl Grade {
         let white = 1.0 - 0.15 * highlights;
         // roll_knee + span / (1 + c span) = white
         let roll_c = (span / (white - Self::ROLL_KNEE) - 1.0) / span;
-        Some(Grade { lift: 2.5 * shadows, lift_knee: Self::LIFT_KNEE, roll_knee: Self::ROLL_KNEE, roll_c })
+        Some(Grade { toe: Self::TOE_MOST * shadows, toe_width: Self::TOE_WIDTH, roll_knee: Self::ROLL_KNEE, roll_c })
     }
 
     /// The shader's `graded()`.
-    #[cfg(test)]
     fn curve(&self, y: f32) -> f32 {
-        let k = self.lift_knee / (self.lift_knee + y);
-        let mut y = y + self.lift * y * k * k;
+        let d = 1.0 - y;
+        let mut y = y + self.toe * (1.0 - (-y / self.toe_width).exp()) * d * d * d;
         if y > self.roll_knee {
             let over = y - self.roll_knee;
             y = self.roll_knee + over / (1.0 + self.roll_c * over);
@@ -365,7 +369,7 @@ impl Grade {
     }
 
     fn constants(&self) -> [u32; 4] {
-        [self.lift.to_bits(), self.lift_knee.to_bits(), self.roll_knee.to_bits(), self.roll_c.to_bits()]
+        [self.toe.to_bits(), self.toe_width.to_bits(), self.roll_knee.to_bits(), self.roll_c.to_bits()]
     }
 }
 
@@ -373,48 +377,90 @@ impl Grade {
 /// else none.
 const INTEL_RT_OFF: (f32, f32) = (0.7, 0.35);
 
-/// [`Grade`] for `LARP_GRADE` (`off`/`0`: none; `on`: the defaults; `S` or `S,H`: shadows and
-/// highlights, 0 to 1 each) and the host: a value that does not read falls back to the
+/// The strengths `LARP_GRADE` and the host give (`off`/`0`: none; `on`: the defaults; `S` or
+/// `S,H`: shadows and highlights, 0 to 1 each): a value that does not read falls back to the
 /// default, as an unset one does.
-fn grade_for(value: Option<&str>, intel: bool, rt_off: bool) -> Option<Grade> {
-    let default = (intel && rt_off).then_some(INTEL_RT_OFF);
-    let asked = match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+fn strengths_for(value: Option<&str>, intel: bool, rt_off: bool) -> (f32, f32) {
+    let default = if intel && rt_off { INTEL_RT_OFF } else { (0.0, 0.0) };
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         None | Some("") => default,
-        Some("0" | "off" | "none" | "false") => None,
-        Some("on" | "1" | "true") => Some(INTEL_RT_OFF),
+        Some("0" | "off" | "none" | "false") => (0.0, 0.0),
+        Some("on" | "1" | "true") => INTEL_RT_OFF,
         Some(v) => {
             let mut parts = v.split(',').map(|p| p.trim().parse::<f32>().ok());
             match (parts.next().flatten(), parts.next()) {
-                (Some(s), None) => Some((s, INTEL_RT_OFF.1)),
-                (Some(s), Some(Some(h))) => Some((s, h)),
+                (Some(s), None) => (s, INTEL_RT_OFF.1),
+                (Some(s), Some(Some(h))) => (s, h),
                 _ => default,
             }
         }
-    };
-    asked.and_then(|(s, h)| Grade::of(s, h))
+    }
 }
 
-/// The grade the present draws with, read once (`LARP_GRADE`, [`grade_for`]); `None`: the
-/// present copies the scene as before.
-pub(crate) fn grade() -> Option<&'static Grade> {
-    static GRADE: OnceLock<Option<Grade>> = OnceLock::new();
-    GRADE
-        .get_or_init(|| {
-            let value = std::env::var("LARP_GRADE").ok();
-            let intel = crate::rt::host_vendor() == crate::coreultra::INTEL;
-            let rt_off = std::env::var("LARP_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
-            let grade = grade_for(value.as_deref(), intel, rt_off);
-            match &grade {
-                Some(g) => tracing::info!(
-                    lift = g.lift,
-                    white = 1.0 - (1.0 - g.roll_knee) * g.roll_c / (1.0 + g.roll_c * (1.0 - g.roll_knee)),
-                    "present: the scene is graded, its dark tones lifted and its whites rolled off (LARP_GRADE=off copies it as before)"
-                ),
-                None => tracing::debug!("present: the scene is copied ungraded"),
-            }
-            grade
-        })
-        .as_ref()
+/// A strength the menu set (`settings.ini` `shadow_lift`, `highlight_rolloff`), as an `f32`'s
+/// bits; [`UNSET`] while it is at its default.
+static SHADOWS: AtomicU32 = AtomicU32::new(UNSET);
+static HIGHLIGHTS: AtomicU32 = AtomicU32::new(UNSET);
+const UNSET: u32 = u32::MAX;
+
+fn asked(value: Option<f64>) -> u32 {
+    value.filter(|v| v.is_finite()).map_or(UNSET, |v| (v.clamp(0.0, 1.0) as f32).to_bits())
+}
+
+/// Sets the shadows' strength, 0 to 1 (`None`: the default); taken at the next present.
+pub fn ask_shadows(value: Option<f64>) {
+    SHADOWS.store(asked(value), Ordering::Relaxed);
+}
+
+/// Sets the highlights' strength, 0 to 1 (`None`: the default); taken at the next present.
+pub fn ask_highlights(value: Option<f64>) {
+    HIGHLIGHTS.store(asked(value), Ordering::Relaxed);
+}
+
+/// The strengths in force: the menu's where it set one, else [`strengths_for`] (read once).
+fn strengths() -> (f32, f32) {
+    static BASE: OnceLock<(f32, f32)> = OnceLock::new();
+    let base = *BASE.get_or_init(|| {
+        let value = std::env::var("LARP_GRADE").ok();
+        let intel = crate::rt::host_vendor() == crate::coreultra::INTEL;
+        let rt_off = std::env::var("LARP_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
+        strengths_for(value.as_deref(), intel, rt_off)
+    });
+    let pick = |bits: u32, base: f32| if bits == UNSET { base } else { f32::from_bits(bits) };
+    (pick(SHADOWS.load(Ordering::Relaxed), base.0), pick(HIGHLIGHTS.load(Ordering::Relaxed), base.1))
+}
+
+/// The grade the present draws with now; `None`: the present copies the scene as before.
+/// Said in the log each time it changes.
+pub(crate) fn grade() -> Option<Grade> {
+    let (shadows, highlights) = strengths();
+    let grade = Grade::of(shadows, highlights);
+    static SAID: Mutex<Option<(u32, u32)>> = Mutex::new(None);
+    let key = (shadows.to_bits(), highlights.to_bits());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    if *said != Some(key) {
+        *said = Some(key);
+        match &grade {
+            Some(g) => tracing::info!(
+                shadows,
+                highlights,
+                one_percent = g.curve(0.01),
+                white = g.curve(1.0),
+                "present: the scene is graded, its dark tones lifted and its whites rolled off \
+                 (shadow_lift and highlight_rolloff in the picture settings; LARP_GRADE=off copies it as before)"
+            ),
+            None => tracing::info!("present: the scene is copied ungraded"),
+        }
+    }
+    grade
+}
+
+/// The menu's line for the grade.
+pub fn status() -> String {
+    match grade() {
+        Some(g) => format!("dark areas: 1% of white shows as {:.0}%; white shows as {:.0}%", g.curve(0.01) * 100.0, g.curve(1.0) * 100.0),
+        None => "off: the picture is shown as the game made it".to_owned(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -480,6 +526,11 @@ fn draw(
 mod grade_tests {
     use super::*;
 
+    fn grade_for(value: Option<&str>, intel: bool, rt_off: bool) -> Option<Grade> {
+        let (s, h) = strengths_for(value, intel, rt_off);
+        Grade::of(s, h)
+    }
+
     #[test]
     fn graded_only_where_asked_or_bounce_light_is_off_on_intel() {
         assert!(grade_for(None, true, true).is_some());
@@ -496,19 +547,37 @@ mod grade_tests {
     }
 
     #[test]
-    fn the_curve_lifts_shadows_keeps_order_and_rolls_white_off() {
+    fn the_menus_strengths_are_clamped_and_unset_by_none() {
+        assert_eq!(asked(None), UNSET);
+        assert_eq!(asked(Some(f64::NAN)), UNSET);
+        assert_eq!(f32::from_bits(asked(Some(2.0))), 1.0);
+        assert_eq!(f32::from_bits(asked(Some(-1.0))), 0.0);
+        assert_eq!(f32::from_bits(asked(Some(0.3))), 0.3);
+    }
+
+    #[test]
+    fn the_curve_lifts_near_black_keeps_order_and_rolls_white_off() {
         let g = grade_for(None, true, true).unwrap();
         assert_eq!(g.curve(0.0), 0.0);
-        // Dark rooms come up about twice as bright; the middle barely moves.
-        assert!(g.curve(0.03) > 0.055 && g.curve(0.03) < 0.075, "{}", g.curve(0.03));
-        assert!(g.curve(0.1) > 0.13, "{}", g.curve(0.1));
-        assert!((g.curve(0.45) - 0.45).abs() < 0.05, "{}", g.curve(0.45));
+        // A room at 1 % and 2 % of white comes up to about 5 % and 8 %.
+        assert!(g.curve(0.01) > 0.045 && g.curve(0.01) < 0.06, "{}", g.curve(0.01));
+        assert!(g.curve(0.02) > 0.07 && g.curve(0.02) < 0.095, "{}", g.curve(0.02));
+        // The middle barely moves.
+        assert!((g.curve(0.5) - 0.5).abs() < 0.02, "{}", g.curve(0.5));
         // White lands near 1 - 0.15 x 0.35.
-        assert!((g.curve(1.0) - (1.0 - 0.15 * INTEL_RT_OFF.1)).abs() < 0.02, "{}", g.curve(1.0));
+        assert!((g.curve(1.0) - (1.0 - 0.15 * INTEL_RT_OFF.1)).abs() < 0.01, "{}", g.curve(1.0));
         let mut last = 0.0;
-        for i in 1..=1000 {
-            let y = g.curve(i as f32 / 1000.0);
+        for i in 1..=4000 {
+            let y = g.curve(i as f32 / 4000.0);
             assert!(y > last, "not increasing at {i}");
+            last = y;
+        }
+        // At full strength too.
+        let full = Grade::of(1.0, 1.0).unwrap();
+        let mut last = 0.0;
+        for i in 1..=4000 {
+            let y = full.curve(i as f32 / 4000.0);
+            assert!(y > last, "full strength not increasing at {i}");
             last = y;
         }
         // Highlights only: the dark end is untouched.

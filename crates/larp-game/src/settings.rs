@@ -45,6 +45,10 @@ pub enum Target {
     /// Which sharpening filter runs on DLSS output (`larp_gpu::sharpen`):
     /// 0 AMD RCAS (default), 1 AMD CAS.
     Sharpener,
+    /// The present's lift of the picture's dark tones (`larp_gpu::planes`): 0 off to 1.
+    ShadowLift,
+    /// The present's roll-off of the picture's whites (`larp_gpu::planes`): 0 off to 1.
+    HighlightRolloff,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
     /// The pictures frame generation makes to each of the title's frames
@@ -94,6 +98,7 @@ impl Target {
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::Sharpener => Some("rcas"),
+            Target::ShadowLift | Target::HighlightRolloff => Some("auto: on with ray tracing off on an Intel GPU"),
             Target::Reflex => Some("on"),
             Target::FrameWarp => Some("off"),
             Target::FrameGeneration => Some("off"),
@@ -119,6 +124,8 @@ impl Target {
             | Target::Upscaler
             | Target::Sharpening
             | Target::Sharpener
+            | Target::ShadowLift
+            | Target::HighlightRolloff
             | Target::RayReconstruction
             | Target::FrameGeneration
             | Target::FrameGenerator
@@ -498,6 +505,50 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("rcas", 0.0), c("cas", 1.0)],
         when: When::Now,
         env: Some("LARP_SHARPENER"),
+    },
+    Setting {
+        key: "shadow_lift",
+        page: Page::Picture,
+        label: "Dark area lift",
+        about: "Brightens the darkest parts of the picture as it is shown, so rooms without ray-traced bounce light are not near black; black stays black and the middle tones barely move. On by default with ray tracing off on an Intel GPU. Changes live.",
+        target: Target::ShadowLift,
+        choices: &[
+            c("off", 0.0),
+            c("0.1", 0.1),
+            c("0.2", 0.2),
+            c("0.3", 0.3),
+            c("0.4", 0.4),
+            c("0.5", 0.5),
+            c("0.6", 0.6),
+            c("0.7", 0.7),
+            c("0.8", 0.8),
+            c("0.9", 0.9),
+            c("1", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "highlight_rolloff",
+        page: Page::Picture,
+        label: "Bright area roll-off",
+        about: "Brings the brightest parts of the picture down a little as it is shown (at 1, white shows at 85%), for a sky that glares. On by default with ray tracing off on an Intel GPU. Changes live.",
+        target: Target::HighlightRolloff,
+        choices: &[
+            c("off", 0.0),
+            c("0.1", 0.1),
+            c("0.2", 0.2),
+            c("0.3", 0.3),
+            c("0.4", 0.4),
+            c("0.5", 0.5),
+            c("0.6", 0.6),
+            c("0.7", 0.7),
+            c("0.8", 0.8),
+            c("0.9", 0.9),
+            c("1", 1.0),
+        ],
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "ray_reconstruction",
