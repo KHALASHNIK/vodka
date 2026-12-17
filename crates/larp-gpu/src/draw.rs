@@ -547,6 +547,8 @@ pub(crate) struct State {
     /// Cached zero-GS `TOPO(19)` expanded indirect argument buffer for the
     /// current `(host_list_id, host_list_indirect_epoch, kind, stride, max, arguments, count)`.
     rect_indirect_cache: Option<RectIndirectCache>,
+    /// Mesh dispatches recorded since the last drain of [`mesh_drain_every`].
+    mesh_run: u32,
     /// `(list.id(), Arc::as_ptr(fed_copy))` once this list has already held
     /// the fed heap copy, avoiding redundant `Shadow::refresh` calls on
     /// subsequent `BYTES_IN_HEAP` / fed-heap constant entries in release builds.
@@ -3487,6 +3489,7 @@ impl State {
             input_index,
             input_copies,
             rect_indirect_cache,
+            mesh_run,
             fed_held,
             kept_list,
             kept_ptrs,
@@ -3572,6 +3575,7 @@ impl State {
         *input_index = None;
         input_copies.clear();
         *rect_indirect_cache = None;
+        *mesh_run = 0;
         *fed_held = (0, 0);
         *kept_list = 0;
         kept_ptrs.clear();
@@ -6505,6 +6509,13 @@ impl State {
             list.bump_indirect_epoch();
             // SAFETY: an open list with everything set. List7 inherits DispatchMesh.
             unsafe { list.list7.DispatchMesh(x, 1, 1) };
+            if let Some(every) = mesh_drain_every() {
+                self.mesh_run += 1;
+                if self.mesh_run >= every {
+                    self.mesh_run = 0;
+                    drain_mesh_run(list);
+                }
+            }
             #[cfg(feature = "diagnostics")]
             crate::passrec::after(list, recorded);
             #[cfg(feature = "diagnostics")]
@@ -11168,5 +11179,59 @@ mod lasts_tests {
         built.lasts_mask = mask;
         assert_matches_owe(&built);
         assert!(built.owes(5));
+    }
+}
+
+/// Every how many mesh dispatches a list drains the GPU (`LARP_MESH_DRAIN=N`; unset, `0` or
+/// `off`: never). On an Arc B390 (driver 32.0.101.9261) a page fault in the driver's own range
+/// (`0xffff8000'xxxx'x000`, in no allocation) ends a run every 7 to 25 minutes, in whichever
+/// mesh draw is running: on 2026-12-17 twice in the minimap (`MSNC_VS_TransformUnlit` with
+/// `PS_MinimapDraw`), in a run of about 50 mesh dispatches with no barrier between them. The
+/// drain is a test of whether so many mesh dispatches in flight at once overrun something of
+/// the driver's; each one costs the GPU a short idle, so it is off unless asked.
+fn mesh_drain_every() -> Option<u32> {
+    static EVERY: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        let every = mesh_drain_for(std::env::var("LARP_MESH_DRAIN").ok().as_deref());
+        if let Some(n) = every {
+            tracing::info!(every = n, "mesh dispatches: a list drains the GPU after every so many (LARP_MESH_DRAIN)");
+        }
+        every
+    })
+}
+
+/// [`mesh_drain_every`] for a value of `LARP_MESH_DRAIN`.
+fn mesh_drain_for(value: Option<&str>) -> Option<u32> {
+    value.and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| n > 0)
+}
+
+/// A global barrier after a run of mesh dispatches ([`mesh_drain_every`]): everything recorded
+/// before it finishes before anything after it starts.
+fn drain_mesh_run(list: &HostList) {
+    let global = D3D12_GLOBAL_BARRIER {
+        SyncBefore: D3D12_BARRIER_SYNC_ALL,
+        SyncAfter: D3D12_BARRIER_SYNC_ALL,
+        AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+        AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+    };
+    let group = D3D12_BARRIER_GROUP {
+        Type: D3D12_BARRIER_TYPE_GLOBAL,
+        NumBarriers: 1,
+        Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &global },
+    };
+    // SAFETY: an open list; the barrier outlives the call.
+    unsafe { list.list7.Barrier(&[group]) };
+}
+
+#[cfg(test)]
+mod mesh_drain_tests {
+    use super::mesh_drain_for;
+
+    #[test]
+    fn the_mesh_drain_is_off_unless_a_count_is_asked() {
+        assert_eq!(mesh_drain_for(None), None);
+        assert_eq!(mesh_drain_for(Some("0")), None);
+        assert_eq!(mesh_drain_for(Some("off")), None);
+        assert_eq!(mesh_drain_for(Some(" 32 ")), Some(32));
     }
 }

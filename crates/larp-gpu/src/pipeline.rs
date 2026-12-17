@@ -1658,9 +1658,9 @@ mod skip_name_tests {
         let parts = parse_skip_names(INTEL_SKIPS);
         assert!(program_named(b"\0\x01x:MS_VS_LinearDepthPreSkin_3f6e7b2b_Wrapped\0", &parts).is_some());
         assert!(program_named(b"\0\x01x:MS_VS_TransformD_c5fd36bb_Wrapped\0", &parts).is_none());
-        assert!(program_named(b"\0\x01x:CS_Primary_GatherVBuffer_WithFar_cc76bb5a\0", &parts).is_some());
-        assert!(program_named(b"\0\x01x:CS_RTDistantShadowTraceLeakPlug32_Tiled_d6296256\0", &parts).is_some());
-        assert!(program_named(b"\0\x01x:CS_RaytraceShadows_Mixed_22f3acbc\0", &parts).is_none());
+        assert!(program_named(b"\0\x01x:CS_Primary_GatherVBuffer_WithFar_cc76bb5a_Wrapped\0", &parts).is_some());
+        assert!(program_named(b"\0\x01x:CS_RTDistantShadowTraceLeakPlug32_Tiled_d6296256_Wrapped\0", &parts).is_some());
+        assert!(program_named(b"\0\x01x:CS_RaytraceShadows_Mixed_22f3acbc_Wrapped\0", &parts).is_none());
         assert!(program_named(b"\0\x01x:MS_VS_DepthSkin_c7e5b2fa_Wrapped\0", &parts).is_none());
     }
 
