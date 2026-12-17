@@ -995,7 +995,8 @@ static void heal_settings(void) {
     FindClose(dirs);
 }
 
-/* launcher-config.json: the launcher's own settings. [Tuning] RayTracing=on keeps "rt" at hardware,
+/* launcher-config.json: the launcher's own settings. [Tuning] RayTracing=1 keeps "rt" at hardware (a number:
+   "on" reads as 0),
    LazyPipelines=0 lets the full pipeline list load again. */
 static void heal_launcher_config(void) {
     static char json[1 << 18], old[48];
@@ -1005,7 +1006,7 @@ static void heal_launcher_config(void) {
         const char *want;
         const wchar_t *why;
     } fixed[] = {
-        {"rt", "\"off\"", L"ray tracing hung the Arc B390 at the world's start (RayTracing=on keeps it)"},
+        {"rt", "\"off\"", L"ray tracing hung the Arc B390 at the world's start (RayTracing=1 keeps it)"},
         {"lazyPipelines", "true", L"without it a shader rebuild held the loading screen for an hour"},
         {"asyncCompute", "false", L"the title's async compute on its own queue: no gain on the Arc B390, more risk"},
         {"gpuCrashDiagnostics", "false", L"crash data costs frames; [State] Diagnose=2 asks for it for one start"},
