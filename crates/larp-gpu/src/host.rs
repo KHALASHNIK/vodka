@@ -362,6 +362,20 @@ fn new_tiles_after_copies(amd: bool, setting: Option<&str>) -> bool {
 }
 
 #[cfg(test)]
+mod canonical_va_tests {
+    use super::canonical_va;
+
+    /// A fault reported in the upper half without its sign extension reads as resources' do.
+    #[test]
+    fn upper_half_addresses_get_their_sign_extension() {
+        assert_eq!(canonical_va(0x0000_b805_4407_0000), 0xffff_b805_4407_0000);
+        assert_eq!(canonical_va(0x0000_8000_0b3a_d000), 0xffff_8000_0b3a_d000);
+        assert_eq!(canonical_va(0xffff_b805_4407_0000), 0xffff_b805_4407_0000);
+        assert_eq!(canonical_va(0x0000_0009_0436_9400), 0x0000_0009_0436_9400);
+    }
+}
+
+#[cfg(test)]
 mod tile_copy_tests {
     use super::new_tiles_after_copies;
 
@@ -1815,6 +1829,13 @@ pub(crate) fn frame_thread() {
 /// Ends the run on a host GPU failure: what failed, the removal reason and
 /// the debug layer's first error, if any (`LARP_D3D12_DEBUG=1` names
 /// the command, on a D3D12 that has the layer).
+/// A 48-bit GPU address in its canonical form: bit 47 copied into bits 48 to 63, as the
+/// addresses of resources in the upper half read (`GetGPUVirtualAddress`); any other address as
+/// it is.
+pub(crate) fn canonical_va(va: u64) -> u64 {
+    if va >> 47 == 1 { va | 0xffff_0000_0000_0000 } else { va }
+}
+
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
     let mut text = what.to_string();
     let mut removed = false;
@@ -11961,6 +11982,17 @@ impl Host {
                     let va = fault.PageFaultVA;
                     fault_va = Some(va);
                     text.push_str(&format!("; page fault at GPU address {va:#x}"));
+                    // Intel's driver reports a fault in the upper half of the address space
+                    // without the sign extension its resources' addresses carry (0x0000b805...
+                    // against 0xffffb805..., Arc B390, 2026-12-17): DRED's own matching then
+                    // names nothing, and ours below looks at the address as resources have it.
+                    let canonical = canonical_va(va);
+                    if canonical != va {
+                        text.push_str(&format!(
+                            " (as resources' addresses read, {canonical:#x}: DRED's allocation lists below may miss it)"
+                        ));
+                    }
+                    let va = canonical;
                     for (what, head) in [
                         ("allocations it lies in", fault.pHeadExistingAllocationNode),
                         ("recently freed allocations it lay in", fault.pHeadRecentFreedAllocationNode),
