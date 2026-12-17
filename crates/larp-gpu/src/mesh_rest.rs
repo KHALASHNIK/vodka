@@ -69,6 +69,45 @@ pub(crate) fn mode() -> Mode {
     })
 }
 
+/// `LARP_MESH_ENTRY=1` (off by default; runtime-only): before a list goes on to mesh draws
+/// from other work (the culling dispatches that write their indirect records, a copy, a
+/// barrier, the list's start), the rest pipeline draws its one clipped point, so the driver
+/// leaves compute or a vertex pipeline at a draw of its own and not at the first mesh draw.
+/// The rest above covers leaving a mesh pipeline; this covers going into one. On an Arc B390
+/// (driver 32.0.101.9261) every list that faulted in the driver's `0x8000...` range ran
+/// culling dispatches and then mesh draws (DRED, 2026-12-15, 2026-12-16, 2026-12-17).
+pub(crate) fn entry_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = entry_on_for(std::env::var("LARP_MESH_ENTRY").ok().as_deref());
+        if on {
+            tracing::info!("mesh draws are entered by a draw of the rest pipeline (LARP_MESH_ENTRY)");
+        }
+        on
+    })
+}
+
+/// [`entry_on`] for a value of `LARP_MESH_ENTRY`: on for `1`, `on` or `draw`.
+fn entry_on_for(value: Option<&str>) -> bool {
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "on" | "draw" | "true"))
+}
+
+/// Records the rest pipeline and its clipped point into `list` ahead of a mesh pipeline
+/// ([`entry_on`]). The list's graphics root signature, pipeline and topology change: the
+/// caller sets them again (`State::rested` in `draw.rs`). False if nothing was recorded.
+pub(crate) fn record_entry(list: &ID3D12GraphicsCommandList) -> bool {
+    let Some(rest) = rest() else { return false };
+    // SAFETY: an open list and live objects.
+    unsafe {
+        list.SetGraphicsRootSignature(&rest.root);
+        list.SetPipelineState(&rest.pso);
+        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_POINTLIST);
+        list.DrawInstanced(1, 1, 0, 0);
+    }
+    RESTS.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
 /// A vertex shader alone, with an empty root signature; its one point is outside the clip
 /// volume.
 const SOURCE: &str = r#"
@@ -178,7 +217,19 @@ pub(crate) fn record(list: &ID3D12GraphicsCommandList) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, mode_for};
+    use super::{Mode, entry_on_for, mode_for};
+
+    /// The entry draw is off unless asked for, on any host.
+    #[test]
+    fn the_entry_draw_is_off_unless_asked() {
+        assert!(!entry_on_for(None));
+        for off in ["0", "off", "", "bind"] {
+            assert!(!entry_on_for(Some(off)), "{off}");
+        }
+        for on in ["1", " on ", "DRAW", "true"] {
+            assert!(entry_on_for(Some(on)), "{on}");
+        }
+    }
 
     /// On by default on an Intel adapter under Windows only; a value wins on any host.
     #[test]

@@ -12986,8 +12986,20 @@ impl HostList {
     /// A mesh pipeline was just bound on this list (`crate::mesh_rest`): noted where the
     /// rest is on (an Intel adapter under Windows, or `LARP_MESH_REST`), nowhere else.
     pub(crate) fn mesh_bound(&self) {
-        if crate::mesh_rest::mode() != crate::mesh_rest::Mode::Off {
+        if crate::mesh_rest::mode() != crate::mesh_rest::Mode::Off || crate::mesh_rest::entry_on() {
             self.mesh_bound.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Before a mesh pipeline is bound: with `LARP_MESH_ENTRY` (`crate::mesh_rest::entry_on`)
+    /// and no mesh pipeline bound on this list, the rest pipeline draws its clipped point
+    /// first. Nothing otherwise.
+    pub(crate) fn enter_mesh(&self) {
+        if !crate::mesh_rest::entry_on() || self.mesh_bound.load(Ordering::Relaxed) {
+            return;
+        }
+        if crate::mesh_rest::record_entry(&self.list) {
+            self.mesh_rests.fetch_add(1, Ordering::Relaxed);
         }
     }
 

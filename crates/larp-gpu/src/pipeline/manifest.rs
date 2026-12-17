@@ -150,6 +150,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_EXPOSURE_WAIT",
     // Which pipeline a list has bound between the title's work (Core Ultra fork, larp #6591).
     "LARP_MESH_REST",
+    // The rest pipeline's draw ahead of mesh draws, and depth-only draws left out (Core Ultra
+    // fork tests, Arc B390 shadow-pass faults): what runs, not what a pipeline is.
+    "LARP_MESH_ENTRY",
+    "LARP_SKIP_SHADOW_CASTERS",
     // Where buffers and heaps lie on an Intel GPU that shares the PC's memory, and their sizes
     // (Core Ultra fork, `coreultra::UMA_TUNING`).
     "LARP_UMA_MAPPED",

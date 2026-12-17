@@ -90,6 +90,14 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
         "waits ahead of the exposure histograms' dispatches (white frames from a scene cut on, larp #6591)",
     ),
     ("LARP_D3D12_DEBUG", "the D3D12 debug layer (diagnostics; changes no pipeline)"),
+    (
+        "LARP_MESH_ENTRY",
+        "opt-in: the rest pipeline draws a clipped point before a list goes on to mesh draws (shadow-pass faults on the B390)",
+    ),
+    (
+        "LARP_SKIP_SHADOW_CASTERS",
+        "opt-in diagnostic: depth-only draws (shadow casters) do not run",
+    ),
 ];
 
 /// The fork's Intel switches that change the host's pipelines (a depth format, a blend): on by
