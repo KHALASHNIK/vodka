@@ -3664,6 +3664,7 @@ mod tests {
             translated: OnceLock::new(),
             unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
+            skip_named: OnceLock::new(),
         })
     }
 

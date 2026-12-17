@@ -83,7 +83,7 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
     ("LARP_CLAMP_MESH", "opt-in bound on indirect mesh records (diagnostics)"),
     (
         "LARP_MESH_REST",
-        "a plain vertex pipeline bound in place of a mesh pipeline before other work, and a clipped point drawn with it (DEVICE_HUNG on Arc, larp #6591)",
+        "a plain vertex pipeline bound in place of a mesh pipeline before other work (DEVICE_HUNG on Arc, larp #6591; `draw` also draws a clipped point)",
     ),
     (
         "LARP_EXPOSURE_WAIT",
@@ -92,7 +92,7 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
     ("LARP_D3D12_DEBUG", "the D3D12 debug layer (diagnostics; changes no pipeline)"),
     (
         "LARP_MESH_ENTRY",
-        "the rest pipeline draws a clipped point before a list goes on to mesh draws (shadow-pass faults on the B390)",
+        "opt-in: the rest pipeline draws a clipped point before a list goes on to mesh draws (shadow-pass faults on the B390)",
     ),
     (
         "LARP_SKIP_SHADOW_CASTERS",

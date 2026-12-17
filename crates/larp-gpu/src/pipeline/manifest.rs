@@ -154,6 +154,7 @@ const RUNTIME_ONLY: &[&str] = &[
     // fork tests, Arc B390 shadow-pass faults): what runs, not what a pipeline is.
     "LARP_MESH_ENTRY",
     "LARP_SKIP_SHADOW_CASTERS",
+    "LARP_SKIP_PROGRAMS",
     // Where buffers and heaps lie on an Intel GPU that shares the PC's memory, and their sizes
     // (Core Ultra fork, `coreultra::UMA_TUNING`).
     "LARP_UMA_MAPPED",

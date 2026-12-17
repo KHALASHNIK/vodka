@@ -80,6 +80,8 @@ pub(crate) struct Shader {
     unreplaced: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// Whether its program's name holds one of `LARP_SKIP_PROGRAMS` ([`Shader::named_skip`]).
+    skip_named: OnceLock<bool>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -187,6 +189,7 @@ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) 
                 compile_started: Default::default(),
                 unreplaced: OnceLock::new(),
                 quad: OnceLock::new(),
+                skip_named: OnceLock::new(),
             });
             entry.insert(Arc::clone(&shader));
             shader
@@ -620,6 +623,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         compile_started: Default::default(),
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
+        skip_named: OnceLock::new(),
     }))
 }
 
@@ -956,13 +960,58 @@ fn skipped_shader(shaders: &[Arc<Shader>]) -> Option<&str> {
         let value = std::env::var("LARP_SKIP_PIPELINES").unwrap_or_default();
         parse_skip_hashes(&value)
     });
-    if hashes.is_empty() || shaders.iter().any(|shader| shader.cull) {
+    let names = skip_program_names();
+    if (hashes.is_empty() && names.is_empty()) || shaders.iter().any(|shader| shader.cull) {
         return None;
     }
     shaders
         .iter()
-        .find(|shader| hashes.contains(&shader.hash))
+        .find(|shader| hashes.contains(&shader.hash) || (!names.is_empty() && shader.named_skip()))
         .map(|shader| shader.hash.as_str())
+}
+
+/// The parts of program names `LARP_SKIP_PROGRAMS` lists (comma-separated, as the
+/// container names them: `MS_VS_LinearDepthPreSkin`, `drawskinned`).
+fn parse_skip_names(value: &str) -> Vec<String> {
+    value.split(',').map(str::trim).filter(|name| name.len() >= 4).map(str::to_owned).collect()
+}
+
+/// `LARP_SKIP_PROGRAMS=Part,Part` (a diagnostic and stopgap, unset by default; runtime-only):
+/// draws and dispatches of pipelines with a program whose name (`group:Name_hash` in its
+/// container, `crate::cullfirst::program_name`) holds one of the parts do not run, as
+/// `LARP_SKIP_PIPELINES` does by hash. A program of the culling chain is never skipped
+/// (`crate::cullfirst`). On an Arc B390 (2026-12-17) every faulting draw DRED named runs a
+/// skinned mesh program: `MS_VS_LinearDepthPreSkin` (local lights' shadows),
+/// `MS_VS_DepthSkin`, `MSNC_VS_CascadeShadows_drawskinnedTexture`,
+/// `MSNC_VS_TrailmapDeformDataSkinned`; the unskinned `MS_VS_TransformD`, the commonest mesh
+/// program in the same lists, never. This names a family without rebuilding.
+fn skip_program_names() -> &'static [String] {
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let names = parse_skip_names(&std::env::var("LARP_SKIP_PROGRAMS").unwrap_or_default());
+        if !names.is_empty() {
+            tracing::warn!(?names, "programs skipped by name: their draws and dispatches do not run (LARP_SKIP_PROGRAMS)");
+        }
+        names
+    })
+}
+
+/// The program name in `container` if it holds one of `parts`.
+fn program_named<'a>(container: &'a [u8], parts: &[String]) -> Option<&'a str> {
+    crate::cullfirst::program_name(container).filter(|name| parts.iter().any(|part| name.contains(part.as_str())))
+}
+
+impl Shader {
+    /// Whether its program's name holds a part of [`skip_program_names`]; asked once.
+    fn named_skip(&self) -> bool {
+        *self.skip_named.get_or_init(|| {
+            let hit = program_named(&self.container, skip_program_names());
+            if let Some(name) = hit {
+                tracing::info!(name, hash = %self.hash, stage = self.stage, "LARP_SKIP_PROGRAMS: skipped");
+            }
+            hit.is_some()
+        })
+    }
 }
 
 pub(crate) fn is_skipped(this: This) -> bool {
@@ -1560,6 +1609,29 @@ pub(crate) fn live_quads_report() {
     );
 }
 #[cfg(test)]
+mod skip_name_tests {
+    use super::*;
+
+    #[test]
+    fn names_are_split_and_short_parts_dropped() {
+        assert_eq!(parse_skip_names(" LinearDepthPreSkin, drawskinned ,,ab"), ["LinearDepthPreSkin", "drawskinned"]);
+        assert!(parse_skip_names("").is_empty());
+    }
+
+    #[test]
+    fn a_program_is_named_by_a_part_of_its_name() {
+        let parts = parse_skip_names("LinearDepthPreSkin,drawskinned");
+        let preskin = b"\0\x01lineardepth:MS_VS_LinearDepthPreSkin_3f6e7b2b_Wrapped\0";
+        let cascade = b"\0\x01cascade:MSNC_VS_CascadeShadows_drawskinnedTexture_a14f0f80_Wrapped\0";
+        let plain = b"\0\x01default:MS_VS_TransformD_c5fd36bb_Wrapped\0";
+        assert_eq!(program_named(preskin, &parts), Some("lineardepth:MS_VS_LinearDepthPreSkin_3f6e7b2b"));
+        assert!(program_named(cascade, &parts).is_some());
+        assert_eq!(program_named(plain, &parts), None);
+        assert_eq!(program_named(b"no name here", &parts), None);
+    }
+}
+
+#[cfg(test)]
 mod shed_tests {
     use super::*;
     // Each fixture changes the same process-wide retained blob and byte counts.
@@ -1580,7 +1652,7 @@ mod shed_tests {
         let _ = translated.set(normal);
         let quad_lock = OnceLock::new();
         let _ = quad_lock.set(quad);
-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
+        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock, skip_named: OnceLock::new() }
     }
     fn rebalance(t: &Translated) {
         if let Some(bytes) = t.dxil.lock().unwrap().take() {

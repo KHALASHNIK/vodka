@@ -18921,12 +18921,22 @@ fn probe_addresses(device: &ID3D12Device) {
         MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
         ..Default::default()
     });
+    // A reserved buffer (tiled resources), as the alias pool's copies and sparse buffers are
+    // made: the driver gives reserved ranges addresses of their own, and the Arc B390's faults
+    // at 0xffff8000'0xxx'x000 lie below every buffer above (2026-12-17).
+    let reserved = {
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation into our out pointer; no tile is mapped and nothing reads it.
+        let ok = unsafe { device.CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made) };
+        address(ok.ok().and(made))
+    };
     tracing::info!(
         card,
         upload,
         card_heap,
         any_heap,
         mapped_heap,
+        reserved,
         "host GPU addresses (diagnostics): where the driver puts a buffer of each kind of memory the layer makes"
     );
 }
