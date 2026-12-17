@@ -102,6 +102,10 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
         "LARP_SKIP_PROGRAMS",
         "skinned shadow programs skipped (GPU page faults in the driver's memory on the B390; `0` skips none)",
     ),
+    (
+        "LARP_GRADE",
+        "with LARP_RT=off, the scene's dark tones lifted and its whites rolled off at the present, for the bounce light that is gone (`off` copies it as before; `S,H` sets the strengths)",
+    ),
 ];
 
 /// The fork's Intel switches that change the host's pipelines (a depth format, a blend): on by

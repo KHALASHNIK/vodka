@@ -952,7 +952,8 @@ static void heal_picture(const wchar_t *path, const wchar_t *key, const wchar_t 
 }
 
 /* The picture: after power_picture, which chose the render scale for battery or charger. [Tuning] GammaFloor
-   (23), DrawScale (80%), CrowdDensity and TrafficDensity (75%); "game" leaves one alone. Gamma is a floor, so
+   (17: the present's grade, LARP_GRADE, lifts the dark tones since 0.7.1, so a higher floor only washes out
+   the sky), DrawScale (80%), CrowdDensity and TrafficDensity (75%); "game" leaves one alone. Gamma is a floor, so
    a brighter picture chosen in F10 stays. */
 static void heal_settings(void) {
     static wchar_t base[PATH_CHARS], pattern[PATH_CHARS], path[PATH_CHARS], value[16];
@@ -974,7 +975,7 @@ static void heal_settings(void) {
         one = FindFirstFileW(path, &file);
         if (one == INVALID_HANDLE) continue;
         FindClose(one);
-        floor = GetPrivateProfileIntW(L"Tuning", L"GammaFloor", 23, ini_path);
+        floor = GetPrivateProfileIntW(L"Tuning", L"GammaFloor", 17, ini_path);
         gamma = GetPrivateProfileIntW(L"picture", L"gamma", 15, path);
         if (floor <= 30 && gamma < floor) {
             value[0] = 0;

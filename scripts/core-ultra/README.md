@@ -115,7 +115,7 @@ Every start puts back what an earlier fix set and something has since undone, th
 | `launcher-config.json` `rt` | `off` (`[Tuning] RayTracing=1` keeps `hardware`) | hardware ray tracing hung the Arc B390 at the world's start |
 | `lazyPipelines` | `true` (`[Tuning] LazyPipelines=0` to stop) | without it a shader rebuild held the loading screen for an hour |
 | `asyncCompute`, `gpuCrashDiagnostics` | `false` | no gain on the Arc B390; crash data costs frames (`[State] Diagnose=2` asks for it for one start) |
-| `settings.ini` `gamma` | at least 23 (`[Tuning] GammaFloor`) | interiors are near black below it while ray tracing is off; brighter in F10 stays |
+| `settings.ini` `gamma` | at least 17 (`[Tuning] GammaFloor`) | with ray tracing off the present's grade (`LARP_GRADE`) lifts dark rooms; a higher floor washes out the sky; brighter in F10 stays |
 | `frame_generation`, `upscaler` | off, the profile's upscaler | frame generation ended runs in a GPU reset |
 | `draw_scale`, `crowd_density`, `traffic_density` | 80%, 75%, 75% (`[Tuning] DrawScale`, `CrowdDensity`, `TrafficDensity`; `game` leaves one alone) | the Arc B390 runs at 100% in the city |
 | `[Tuning] Env` | used for one start, then moved to `[State] LastEnv` (`[Tuning] KeepEnv=1` keeps it) | the D3D12 debug layer left on made a pipeline build six times slower |

@@ -16015,14 +16015,28 @@ impl Host {
                 None
             };
             let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
-            let (mut read, mut unread) = crate::barriers::bracket(shown, crate::barriers::ACCESS_COPY_SOURCE);
+            // The scene drawn through the grade's curve in place of copied (`crate::planes::grade`):
+            // only the title's own picture (no warped one, no frame generation reading it as a copy
+            // source after), and only where the pass and its pipeline are made, before any barrier.
+            let graded = sl_warped.is_none()
+                && direct_warped.is_none()
+                && !xefg
+                && crate::planes::can_grade(self, format);
+            let scene_access =
+                if graded { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE };
+            let (mut read, mut unread) = crate::barriers::bracket(shown, scene_access);
             for plane in &over {
                 let (there, from) = crate::barriers::bracket(plane.0, crate::barriers::ACCESS_SHADER_RESOURCE);
                 read.extend(there);
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            list.CopyResource(&back, copy_src);
+            if graded {
+                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                crate::planes::record_graded(self, list, &back, size, format, texture, format);
+            } else {
+                list.CopyResource(&back, copy_src);
+            }
             if let Some(ref w) = sl_warped {
                 copy.hold(Box::new(w.clone()));
             }
@@ -16032,7 +16046,9 @@ impl Host {
                 }
             }
             if drawn {
-                to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
                 for plane in &over {
                     crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
                 }

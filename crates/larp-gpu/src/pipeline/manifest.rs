@@ -155,6 +155,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_MESH_ENTRY",
     "LARP_SKIP_SHADOW_CASTERS",
     "LARP_SKIP_PROGRAMS",
+    // The present's grade of the scene (Core Ultra fork, `crate::planes::grade`): a draw in
+    // place of the present's copy, no title pipeline.
+    "LARP_GRADE",
     // Where buffers and heaps lie on an Intel GPU that shares the PC's memory, and their sizes
     // (Core Ultra fork, `coreultra::UMA_TUNING`).
     "LARP_UMA_MAPPED",

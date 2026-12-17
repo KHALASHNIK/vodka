@@ -33,6 +33,12 @@ SamplerState stretch : register(s0);
 cbuffer Params : register(b0) {
     float paper_white_nits;
     uint flags;
+    // flags & 4: the grade ([`Grade`]): the shadows' gain and its knee, the highlights' knee
+    // and their shoulder.
+    float lift;
+    float lift_knee;
+    float roll_knee;
+    float roll_c;
 };
 struct Corner {
     float4 at : SV_Position;
@@ -49,8 +55,30 @@ float3 linear_to_pq(float3 nits) {
     float3 p = pow(y, 0.1593017578125);
     return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);
 }
+// The grade's tone curve on a display-encoded luma `y` ([`Grade::curve`] is the same on the
+// CPU): dark tones gain up to 1 + lift, falling off past lift_knee; above roll_knee a
+// shoulder brings white down to 1 / (1 + roll_c (1 - roll_knee)) of its height.
+float graded(float y) {
+    float k = lift_knee / (lift_knee + y);
+    y = y + lift * y * k * k;
+    if (y > roll_knee) {
+        float over = y - roll_knee;
+        y = roll_knee + over / (1.0 + roll_c * over);
+    }
+    return y;
+}
 float4 texel(Corner c) : SV_Target {
     float4 col = plane.Sample(stretch, c.uv);
+    // flags & 4: the scene plane graded in place of copied (SDR only): its luma through
+    // graded(), the colour scaled with it so hues stay.
+    if ((flags & 4u) != 0u) {
+        float3 rgb = saturate(col.rgb);
+        float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+        if (y > 1e-5) {
+            rgb = saturate(rgb * (graded(y) / y));
+        }
+        col.rgb = rgb;
+    }
     // flags & 2: SDR UI plane over HDR10 PQ back buffer (un-premultiply before sRGB->PQ, then re-premultiply)
     if ((flags & 2u) != 0u) {
         float alpha = saturate(col.a);
@@ -126,7 +154,7 @@ impl Pass {
                     Constants: D3D12_ROOT_CONSTANTS {
                         ShaderRegister: 0,
                         RegisterSpace: 0,
-                        Num32BitValues: 2,
+                        Num32BitValues: 6,
                     },
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
@@ -257,6 +285,150 @@ pub(crate) fn record(
     viewed: DXGI_FORMAT,
     blend: bool,
 ) -> bool {
+    draw(host, list, back, size, format, plane, viewed, blend, None)
+}
+
+/// The scene plane drawn over all of `back` through [`grade`]'s curve, in place of the
+/// present's copy (no blend); as [`record`] otherwise. Call only where [`can_grade`] said yes
+/// for `format`: false (nothing drawn) without a grade.
+pub(crate) fn record_graded(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+) -> bool {
+    let Some(grade) = grade() else { return false };
+    draw(host, list, back, size, format, plane, viewed, false, Some(grade))
+}
+
+/// Whether the present can draw the scene graded into a back buffer of `format` ([`grade`] on,
+/// an SDR output, the pass and its pipeline made). Asked before any barrier is recorded: a
+/// no means the present copies as before.
+pub(crate) fn can_grade(host: &crate::host::Host, format: DXGI_FORMAT) -> bool {
+    grade().is_some()
+        && !crate::hdr::hdr_active()
+        && pass(&host.device).is_some_and(|pass| pass.pipeline(&host.device, format, false).is_some())
+}
+
+/// The present's grade of the scene (`LARP_GRADE`): a tone curve on the picture the title
+/// made, its luma's dark end lifted and its white end brought down a little, hues kept. It
+/// stands in for the bounce light that ray-traced lighting adds: with that off (an Intel
+/// host's `LARP_RT=off`, where the programs that trace it hang the card), rooms lit only
+/// through windows are near black while the sky is as bright as ever. Drawn in place of the
+/// present's copy, so it costs one full-screen draw in place of one copy, and only on the
+/// scene: the interface planes are laid over it as they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Grade {
+    /// The darkest tones' gain less one.
+    lift: f32,
+    /// The luma where the gain has fallen to a quarter of its most.
+    lift_knee: f32,
+    /// The luma above which the shoulder starts.
+    roll_knee: f32,
+    /// The shoulder's strength.
+    roll_c: f32,
+}
+
+impl Grade {
+    /// The luma where the shadows' gain falls off, and where the shoulder starts.
+    const LIFT_KNEE: f32 = 0.1;
+    const ROLL_KNEE: f32 = 0.55;
+
+    /// From the two strengths, 0 to 1: `shadows` 1 gains the darkest tones 2.5 times more
+    /// (3.5 times in all), `highlights` 1 brings white to 0.85.
+    fn of(shadows: f32, highlights: f32) -> Option<Grade> {
+        let shadows = if shadows.is_finite() { shadows.clamp(0.0, 1.0) } else { 0.0 };
+        let highlights = if highlights.is_finite() { highlights.clamp(0.0, 1.0) } else { 0.0 };
+        if shadows == 0.0 && highlights == 0.0 {
+            return None;
+        }
+        let span = 1.0 - Self::ROLL_KNEE;
+        let white = 1.0 - 0.15 * highlights;
+        // roll_knee + span / (1 + c span) = white
+        let roll_c = (span / (white - Self::ROLL_KNEE) - 1.0) / span;
+        Some(Grade { lift: 2.5 * shadows, lift_knee: Self::LIFT_KNEE, roll_knee: Self::ROLL_KNEE, roll_c })
+    }
+
+    /// The shader's `graded()`.
+    #[cfg(test)]
+    fn curve(&self, y: f32) -> f32 {
+        let k = self.lift_knee / (self.lift_knee + y);
+        let mut y = y + self.lift * y * k * k;
+        if y > self.roll_knee {
+            let over = y - self.roll_knee;
+            y = self.roll_knee + over / (1.0 + self.roll_c * over);
+        }
+        y
+    }
+
+    fn constants(&self) -> [u32; 4] {
+        [self.lift.to_bits(), self.lift_knee.to_bits(), self.roll_knee.to_bits(), self.roll_c.to_bits()]
+    }
+}
+
+/// The two strengths by default: on an Intel host with ray tracing off (bounce light gone),
+/// else none.
+const INTEL_RT_OFF: (f32, f32) = (0.7, 0.35);
+
+/// [`Grade`] for `LARP_GRADE` (`off`/`0`: none; `on`: the defaults; `S` or `S,H`: shadows and
+/// highlights, 0 to 1 each) and the host: a value that does not read falls back to the
+/// default, as an unset one does.
+fn grade_for(value: Option<&str>, intel: bool, rt_off: bool) -> Option<Grade> {
+    let default = (intel && rt_off).then_some(INTEL_RT_OFF);
+    let asked = match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("") => default,
+        Some("0" | "off" | "none" | "false") => None,
+        Some("on" | "1" | "true") => Some(INTEL_RT_OFF),
+        Some(v) => {
+            let mut parts = v.split(',').map(|p| p.trim().parse::<f32>().ok());
+            match (parts.next().flatten(), parts.next()) {
+                (Some(s), None) => Some((s, INTEL_RT_OFF.1)),
+                (Some(s), Some(Some(h))) => Some((s, h)),
+                _ => default,
+            }
+        }
+    };
+    asked.and_then(|(s, h)| Grade::of(s, h))
+}
+
+/// The grade the present draws with, read once (`LARP_GRADE`, [`grade_for`]); `None`: the
+/// present copies the scene as before.
+pub(crate) fn grade() -> Option<&'static Grade> {
+    static GRADE: OnceLock<Option<Grade>> = OnceLock::new();
+    GRADE
+        .get_or_init(|| {
+            let value = std::env::var("LARP_GRADE").ok();
+            let intel = crate::rt::host_vendor() == crate::coreultra::INTEL;
+            let rt_off = std::env::var("LARP_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
+            let grade = grade_for(value.as_deref(), intel, rt_off);
+            match &grade {
+                Some(g) => tracing::info!(
+                    lift = g.lift,
+                    white = 1.0 - (1.0 - g.roll_knee) * g.roll_c / (1.0 + g.roll_c * (1.0 - g.roll_knee)),
+                    "present: the scene is graded, its dark tones lifted and its whites rolled off (LARP_GRADE=off copies it as before)"
+                ),
+                None => tracing::debug!("present: the scene is copied ungraded"),
+            }
+            grade
+        })
+        .as_ref()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    host: &crate::host::Host,
+    list: &ID3D12GraphicsCommandList,
+    back: &ID3D12Resource,
+    size: [u32; 2],
+    format: DXGI_FORMAT,
+    plane: &ID3D12Resource,
+    viewed: DXGI_FORMAT,
+    blend: bool,
+    grade: Option<&Grade>,
+) -> bool {
     let Some(pass) = pass(&host.device) else { return false };
     let Some(pipeline) = pass.pipeline(&host.device, format, blend) else { return false };
     let slot = pass.next.fetch_add(1, Ordering::Relaxed) % VIEWS;
@@ -281,8 +453,12 @@ pub(crate) fn record(
         list.SetPipelineState(&pipeline);
         list.SetGraphicsRootDescriptorTable(0, gpu);
         let hdr = crate::hdr::hdr_active();
-        let flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
-        let constants = [crate::hdr::paper_white().to_bits(), flags];
+        let mut flags: u32 = if hdr && blend { 2 } else if hdr { 1 } else { 0 };
+        let graded = grade.filter(|_| !hdr).map_or([0; 4], |g| {
+            flags |= 4;
+            g.constants()
+        });
+        let constants = [crate::hdr::paper_white().to_bits(), flags, graded[0], graded[1], graded[2], graded[3]];
         list.SetGraphicsRoot32BitConstants(1, constants.len() as u32, constants.as_ptr().cast(), 0);
         list.OMSetRenderTargets(1, Some(&target), false, None);
         list.RSSetViewports(&[D3D12_VIEWPORT {
@@ -298,4 +474,46 @@ pub(crate) fn record(
         list.DrawInstanced(3, 1, 0, 0);
     }
     true
+}
+
+#[cfg(test)]
+mod grade_tests {
+    use super::*;
+
+    #[test]
+    fn graded_only_where_asked_or_bounce_light_is_off_on_intel() {
+        assert!(grade_for(None, true, true).is_some());
+        assert!(grade_for(None, true, false).is_none());
+        assert!(grade_for(None, false, true).is_none());
+        assert!(grade_for(Some("off"), true, true).is_none());
+        assert!(grade_for(Some(" 0 "), true, true).is_none());
+        assert!(grade_for(Some("on"), false, false).is_some());
+        assert_eq!(grade_for(Some("0.4,0.2"), false, false), Grade::of(0.4, 0.2));
+        assert_eq!(grade_for(Some("0.4"), false, false), Grade::of(0.4, INTEL_RT_OFF.1));
+        assert_eq!(grade_for(Some("x,y"), true, true), grade_for(None, true, true));
+        assert!(grade_for(Some("0,0"), true, true).is_none());
+        assert_eq!(grade_for(Some("7,-3"), false, false), Grade::of(1.0, 0.0));
+    }
+
+    #[test]
+    fn the_curve_lifts_shadows_keeps_order_and_rolls_white_off() {
+        let g = grade_for(None, true, true).unwrap();
+        assert_eq!(g.curve(0.0), 0.0);
+        // Dark rooms come up about twice as bright; the middle barely moves.
+        assert!(g.curve(0.03) > 0.055 && g.curve(0.03) < 0.075, "{}", g.curve(0.03));
+        assert!(g.curve(0.1) > 0.13, "{}", g.curve(0.1));
+        assert!((g.curve(0.45) - 0.45).abs() < 0.05, "{}", g.curve(0.45));
+        // White lands near 1 - 0.15 x 0.35.
+        assert!((g.curve(1.0) - (1.0 - 0.15 * INTEL_RT_OFF.1)).abs() < 0.02, "{}", g.curve(1.0));
+        let mut last = 0.0;
+        for i in 1..=1000 {
+            let y = g.curve(i as f32 / 1000.0);
+            assert!(y > last, "not increasing at {i}");
+            last = y;
+        }
+        // Highlights only: the dark end is untouched.
+        let h = Grade::of(0.0, 1.0).unwrap();
+        assert_eq!(h.curve(0.2), 0.2);
+        assert!((h.curve(1.0) - 0.85).abs() < 1e-4);
+    }
 }
