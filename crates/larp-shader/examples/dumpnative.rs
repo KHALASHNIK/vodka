@@ -29,7 +29,7 @@ fn main() {
                     for l in &p.layout { println!("  root {:?}", l); }
                     for u in &p.used { println!("  used {:?}", u); }
                     match larp_shader::gfx10::decode(&p.code) {
-                        Ok(insts) => for i in insts { println!("    {}", i.text(p.wave64)); },
+                        Ok(insts) => for i in insts { println!("    {:05x} {}", i.offset, i.text(p.wave64)); },
                         Err(e) => println!("  decode error {e}"),
                     }
                 },
