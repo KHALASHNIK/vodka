@@ -10,6 +10,14 @@
 - **No-op blend on masked-off targets on Intel** (`LARP_INTEL_NOOP_BLEND`), from the same PR: Intel's shader compiler crashes compiling a pixel program with `discard` into a pipeline whose non-integer target has a zero write mask. Such a target now blends `0 * src + 1 * dst` with every channel written, which keeps the output live and leaves its pixels as they were. Unbound slots are left alone. Both switches are in `coreultra::PIPELINE_FIXES`, tested to stay out of the warm manifest's runtime-only list.
 - The Windows build of a branch other than `core-ultra-0.7.1`, `0.7.0` or `0.6.3` commits its package to `core-ultra-binaries-<branch>`, so a test build never replaces the tuned build on `core-ultra-binaries`.
 
+### Arc B390: ray tracing off again, for runs that last (2026-12-18, noon)
+- **DRED was not the cause.** With `LARP_D3D12_DRED=0` (build 89dd525) the game still ended in a GPU reset, after 2.5 minutes.
+- **Ray tracing makes the fault several times more frequent.** Today's twelve runs on the laptop:
+  - With ray tracing on, all six crashed: after 26 s, 36 s, 2, 2.5, 3 and 13 minutes.
+  - With it off, the six ran 5, 9, 12 (stopped by hand, no crash), 19, 22 and 43 minutes.
+  The fault is the same driver-range page fault in mesh draws either way, so ray tracing's per-frame structure builds look like what triggers it more often, not like its own bug. Buffers whose memory is mapped in tiles are already whole on Intel (`LARP_WINE_NO_SPARSE`, since 2026-12-13), and the alias pool's tiles were ruled out before (`LARP_ALIAS_TILED=0` faulted too).
+- The laptop is back to ray tracing off, with the lamps' shadow programs run against the empty top level (the Intel default since 2026-12-17). The lamps light the rooms without their shadows, which is what the 22- and 43-minute runs had. The grade and XeSS frame generation 4x stay on.
+
 ### Arc B390: DRED off for a test; `LARP_D3D12_DRED=0` turns it off (2026-12-18, late morning)
 - **The fault comes at command 66 of whichever list, not only the minimap's.** At 13 minutes with ray tracing on, it stopped at command 66 of a 366-command list whose draws around it were not the minimap's (`f5267481806849cf` with `61d47169dce53a3b`, then the minimap's). The 2-minute run after it ended in the same driver-range fault (0xffff8000'0f679000).
 - **Every one of these runs had DRED on.** The helper sets `[State] Diagnose=1` after a GPU reset, so the next start runs with `LARP_D3D12_DRED=hw`. Every run here crashed, so every run had it. DRED's auto-breadcrumbs make the GPU write after each command into memory the runtime and driver keep themselves. That memory is in no allocation DRED lists, there are more of it the longer a run goes, and a fixed command position is where one buffer of it would end. That fits each part of the fault, so the next runs go without it.
