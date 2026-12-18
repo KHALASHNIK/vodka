@@ -3326,10 +3326,25 @@ fn record_twin_copy(
 /// the card stood in.
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var_os("LARP_D3D12_DRED")
-            .is_some_and(|v| !v.to_string_lossy().trim().eq_ignore_ascii_case("hw"))
-    })
+    *ON.get_or_init(|| dred_mode(std::env::var("LARP_D3D12_DRED").ok().as_deref()) == Dred::Full)
+}
+
+/// What `LARP_D3D12_DRED` asks for: unset, empty, `0`, `off`, `no` or `false` asks for nothing,
+/// so a later `0` (the helper's `[Tuning] Env`) overrides an earlier `hw` (its `Diagnose` after a
+/// GPU reset); `hw` the hardware part; anything else all of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dred {
+    Off,
+    Hardware,
+    Full,
+}
+
+fn dred_mode(value: Option<&str>) -> Dred {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("" | "0" | "off" | "no" | "false") => Dred::Off,
+        Some("hw") => Dred::Hardware,
+        Some(_) => Dred::Full,
+    }
 }
 
 /// Hardware DRED (auto-breadcrumbs + page-fault allocation data + resource
@@ -3337,7 +3352,21 @@ pub(crate) fn dred_on() -> bool {
 /// enabled by either `LARP_D3D12_DRED=1` or `LARP_D3D12_DRED=hw`.
 pub(crate) fn dred_hw_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("LARP_D3D12_DRED").is_some())
+    *ON.get_or_init(|| dred_mode(std::env::var("LARP_D3D12_DRED").ok().as_deref()) != Dred::Off)
+}
+
+#[cfg(test)]
+mod dred_mode_tests {
+    use super::{Dred, dred_mode};
+
+    #[test]
+    fn zero_or_off_turns_dred_off() {
+        for off in [None, Some(""), Some("0"), Some(" off "), Some("FALSE"), Some("no")] {
+            assert_eq!(dred_mode(off), Dred::Off, "{off:?}");
+        }
+        assert_eq!(dred_mode(Some("hw")), Dred::Hardware);
+        assert_eq!(dred_mode(Some("1")), Dred::Full);
+    }
 }
 
 /// Indirect mesh dispatches since the last frame line: the largest group
