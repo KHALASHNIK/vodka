@@ -313,6 +313,53 @@ pub(crate) fn can_grade(host: &crate::host::Host, format: DXGI_FORMAT) -> bool {
         && pass(&host.device).is_some_and(|pass| pass.pipeline(&host.device, format, false).is_some())
 }
 
+/// The state the graded scene of [`graded_scene`] rests in between presents: the one it is
+/// copied to the back buffer and read by XeSS frame generation in.
+pub(crate) const GRADED_REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+/// The texture the scene is graded into while XeSS frame generation runs: of the scene's size
+/// and the back buffer's format, a render target in [`GRADED_REST`] between presents, made
+/// again when either changes. The present holds each frame's until its list is done, so one
+/// replaced here may still be in use. `None`: it could not be made (said once), and the scene
+/// is presented ungraded.
+pub(crate) fn graded_scene(host: &crate::host::Host, size: [u32; 2], format: DXGI_FORMAT) -> Option<ID3D12Resource> {
+    static MADE: Mutex<Option<(ID3D12Resource, [u32; 2], i32)>> = Mutex::new(None);
+    let mut made = MADE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, s, f)) = made.as_ref()
+        && *s == size
+        && *f == format.0
+    {
+        return Some(t.clone());
+    }
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: u64::from(size[0]),
+        Height: size[1],
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        ..Default::default()
+    };
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let mut texture: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation of a texture.
+    match unsafe { host.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, GRADED_REST, None, &mut texture) } {
+        Ok(()) => {
+            let t = texture?;
+            crate::hostmem::committed(crate::hostmem::Pool::FrameGen, &heap, &t);
+            *made = Some((t.clone(), size, format.0));
+            Some(t)
+        }
+        Err(e) => {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| tracing::warn!(error = %e, "present: the graded scene's texture could not be made; the scene goes ungraded (said once)"));
+            None
+        }
+    }
+}
+
 /// The present's grade of the scene: a tone curve on the picture the title made, its luma's
 /// dark end lifted and its white end brought down a little, hues kept. It stands in for the
 /// bounce light that ray-traced lighting adds: with that off (an Intel host's `LARP_RT=off`,
@@ -322,7 +369,7 @@ pub(crate) fn can_grade(host: &crate::host::Host, format: DXGI_FORMAT) -> bool {
 /// laid over it as they are.
 ///
 /// The dark end is a toe, `y + toe (1 - e^(-y / toe_width)) (1 - y)^3`: its slope at black is
-/// 1 + toe / toe_width (6.25 at the default), so tones a gain could not raise (a room at 1 to
+/// 1 + toe / toe_width (6.25 at a shadows strength of 0.7), so tones a gain could not raise (a room at 1 to
 /// 2 % of white) come up to 5 to 8 %, while black stays black and the middle barely moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Grade {
@@ -375,7 +422,7 @@ impl Grade {
 
 /// The two strengths by default: on an Intel host with ray tracing off (bounce light gone),
 /// else none.
-const INTEL_RT_OFF: (f32, f32) = (0.7, 0.35);
+const INTEL_RT_OFF: (f32, f32) = (0.45, 0.35);
 
 /// The strengths `LARP_GRADE` and the host give (`off`/`0`: none; `on`: the defaults; `S` or
 /// `S,H`: shadows and highlights, 0 to 1 each): a value that does not read falls back to the
@@ -557,9 +604,10 @@ mod grade_tests {
 
     #[test]
     fn the_curve_lifts_near_black_keeps_order_and_rolls_white_off() {
-        let g = grade_for(None, true, true).unwrap();
+        assert_eq!(grade_for(None, true, true), Grade::of(INTEL_RT_OFF.0, INTEL_RT_OFF.1));
+        let g = Grade::of(0.7, INTEL_RT_OFF.1).unwrap();
         assert_eq!(g.curve(0.0), 0.0);
-        // A room at 1 % and 2 % of white comes up to about 5 % and 8 %.
+        // At 0.7, a room at 1 % and 2 % of white comes up to about 5 % and 8 %.
         assert!(g.curve(0.01) > 0.045 && g.curve(0.01) < 0.06, "{}", g.curve(0.01));
         assert!(g.curve(0.02) > 0.07 && g.curve(0.02) < 0.095, "{}", g.curve(0.02));
         // The middle barely moves.

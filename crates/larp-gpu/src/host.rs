@@ -16016,12 +16016,14 @@ impl Host {
             };
             let copy_src = sl_warped.as_ref().or(direct_warped.as_ref()).unwrap_or(texture);
             // The scene drawn through the grade's curve in place of copied (`crate::planes::grade`):
-            // only the title's own picture (no warped one, no frame generation reading it as a copy
-            // source after), and only where the pass and its pipeline are made, before any barrier.
-            let graded = sl_warped.is_none()
-                && direct_warped.is_none()
-                && !xefg
-                && crate::planes::can_grade(self, format);
+            // only the title's own picture (no warped one), and only where the pass and its
+            // pipeline are made, before any barrier. Without XeSS frame generation it is drawn
+            // into the back buffer; with it, into a texture of ours that is then copied to the
+            // back buffer and given to the frame generation as the HUD-less picture, so the
+            // frames it makes are graded as the title's are.
+            let graded = sl_warped.is_none() && direct_warped.is_none() && crate::planes::can_grade(self, format);
+            let graded_via = if graded && xefg { crate::planes::graded_scene(self, [width, height], format) } else { None };
+            let graded = graded && (!xefg || graded_via.is_some());
             let scene_access =
                 if graded { crate::barriers::ACCESS_SHADER_RESOURCE } else { crate::barriers::ACCESS_COPY_SOURCE };
             let (mut read, mut unread) = crate::barriers::bracket(shown, scene_access);
@@ -16031,7 +16033,15 @@ impl Host {
                 unread.extend(from);
             }
             crate::barriers::record_textures(list, &read);
-            if graded {
+            if let Some(via) = graded_via.as_ref() {
+                let into = [transition(via, crate::planes::GRADED_REST, D3D12_RESOURCE_STATE_RENDER_TARGET)];
+                list.ResourceBarrier(&into);
+                crate::planes::record_graded(self, list, via, [width, height], format, texture, format);
+                let back_to = [transition(via, D3D12_RESOURCE_STATE_RENDER_TARGET, crate::planes::GRADED_REST)];
+                list.ResourceBarrier(&back_to);
+                list.CopyResource(&back, via);
+                copy.hold(Box::new(via.clone()));
+            } else if graded {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 crate::planes::record_graded(self, list, &back, size, format, texture, format);
             } else {
@@ -16041,7 +16051,11 @@ impl Host {
                 copy.hold(Box::new(w.clone()));
             }
             if xefg {
-                if let Some(inputs) = crate::xefg::tag(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, [width, height]) {
+                let (hudless, hudless_state) = match graded_via.as_ref() {
+                    Some(via) => (via, crate::planes::GRADED_REST),
+                    None => (texture, D3D12_RESOURCE_STATE_COPY_SOURCE),
+                };
+                if let Some(inputs) = crate::xefg::tag(list, hudless, hudless_state, [width, height]) {
                     copy.hold(Box::new(inputs));
                 }
             }
