@@ -1119,6 +1119,7 @@ export default {
   "Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.": "只需指定游戏文件夹和 vodka.exe，其他设置由 VODKA 自动处理。",
   "Ultimate Edition": "终极版",
   "Ultra": "极高",
+  "Extra Performance": "额外性能",
   "Ultra Performance": "超高性能",
   "Ultra Quality": "超高质量",
   "Ultrawide": "超宽屏",

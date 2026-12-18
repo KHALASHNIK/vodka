@@ -935,6 +935,7 @@ export default {
   "Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.": "Wähle zuerst den Spielordner und dann vodka.exe aus. VODKA richtet alles Weitere für dich ein.",
   "Ultimate Edition": "Ultimate Edition",
   "Ultra": "Ultra",
+  "Extra Performance": "Extra-Leistung",
   "Ultra Performance": "Ultra-Leistung",
   "Ultra Quality": "Ultra-Qualität",
   "Ultrawide": "Ultrabreitbild",

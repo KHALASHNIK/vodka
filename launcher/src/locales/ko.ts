@@ -1132,6 +1132,7 @@ export default {
   "Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.": "2단계만 지정하면 됩니다: 게임 폴더와 vodka.exe 경로를 선택하세요. 나머지는 자동으로 준비됩니다.",
   "Ultimate Edition": "얼티밋 에디션",
   "Ultra": "울트라",
+  "Extra Performance": "추가 성능",
   "Ultra Performance": "울트라 성능",
   "Ultra Quality": "울트라 품질",
   "Ultra Quality (Experimental)": "울트라 품질 (실험적)",

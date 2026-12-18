@@ -1148,6 +1148,7 @@ export default {
   "Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.": "只需指定遊戲資料夾和 vodka.exe，其他設定由 VODKA 自動處理。",
   "Ultimate Edition": "終極版",
   "Ultra": "極高",
+  "Extra Performance": "額外效能",
   "Ultra Performance": "超高效能",
   "Ultra Quality": "超高畫質",
   "Ultra Quality (Experimental)": "超高畫質（實驗性）",

@@ -935,6 +935,7 @@ export default {
   "Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.": "VODKA'ya önce oyunun, ardından vodka.exe dosyasının konumunu gösterin. Diğer her şey otomatik ayarlanır.",
   "Ultimate Edition": "Ultimate Edition",
   "Ultra": "Ultra",
+  "Extra Performance": "Ekstra Perf.",
   "Ultra Performance": "Ultra Perf.",
   "Ultra Quality": "Ultra kalite",
   "Ultrawide": "Ultra geniş ekran",

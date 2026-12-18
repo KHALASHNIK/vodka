@@ -935,6 +935,7 @@ export default {
   "Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.": "Solo tienes que indicar a VODKA dónde están el juego y vodka.exe. El resto se configura automáticamente.",
   "Ultimate Edition": "Ultimate Edition",
   "Ultra": "Ultra",
+  "Extra Performance": "Rend. extra",
   "Ultra Performance": "Rend. ultra",
   "Ultra Quality": "Calidad ultra",
   "Ultrawide": "Ultrapanorámico",

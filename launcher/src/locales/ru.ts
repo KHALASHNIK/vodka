@@ -1169,6 +1169,7 @@ export default {
   "Two steps: point VODKA at the game and at vodka.exe. Everything else is set up for you.": "Укажите папку с игрой и путь к vodka.exe. Остальное лаунчер настроит автоматически.",
   "Ultimate Edition": "Издание Ultimate",
   "Ultra": "Ультра",
+  "Extra Performance": "Повышенная производительность",
   "Ultra Performance": "Макс. производительность",
   "Ultra Quality": "Макс. качество",
   "Ultra Quality (Experimental)": "Макс. качество (экспериментально)",

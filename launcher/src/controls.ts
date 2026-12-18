@@ -757,7 +757,7 @@ export function allowsNative(profile: string, resolution: string, upscaler: stri
 
 const renderScales = new Map([
   ['default', 0.5], ['native', 1], ['ultra quality', 0.77], ['quality', 2 / 3],
-  ['balanced', 0.58], ['performance', 0.5], ['ultra performance', 1 / 3],
+  ['balanced', 0.58], ['performance', 0.5], ['extra performance', 0.42], ['ultra performance', 1 / 3],
 ])
 
 // Preview the requested size. F9 reports the actual dispatch after any backend fallback.

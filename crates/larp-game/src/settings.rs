@@ -469,6 +469,7 @@ pub const SETTINGS: &[Setting] = &[
             c("quality", 2.0 / 3.0),
             c("balanced", 0.58),
             c("performance", 0.5),
+            c("extra performance", 0.42),
             c("ultra performance", 1.0 / 3.0),
         ],
         when: When::Reset,

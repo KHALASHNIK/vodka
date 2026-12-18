@@ -122,6 +122,7 @@ const TITLE_CASE: Values = {
   balanced: 'Balanced',
   performance: 'Performance',
   'ultra quality': 'Ultra Quality',
+  'extra performance': 'Extra Performance',
   'ultra performance': 'Ultra Performance',
   '2x': '2×',
   '3x': '3×',
@@ -1100,7 +1101,7 @@ function choicesFor(key: string, choices: string[]): string[] {
 
 function renderUpscalerModeSelectHtml(id: string, disabled = false): string {
   const def = definitions.get('upscaler_mode')
-  const choices = choicesFor('upscaler_mode', def?.choices ?? ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'ultra performance'])
+  const choices = choicesFor('upscaler_mode', def?.choices ?? ['native', 'ultra quality', 'quality', 'balanced', 'performance', 'extra performance', 'ultra performance'])
   const current = displayChoice('upscaler_mode')
   const { console: profile, resolution } = config.launch
   const backend = settingValue('upscaler')
