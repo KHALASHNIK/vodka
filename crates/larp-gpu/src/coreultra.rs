@@ -80,6 +80,7 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
     ("LARP_KEEP_TEXTURE_HEAPS", "texture heaps that become empty are kept, never given back"),
     ("LARP_RETIRE_LAG", "retired host objects let go 32 submissions after they could be"),
     ("LARP_ALLOCATOR_GRACE", "command allocators reused only after a submission more has finished"),
+    ("LARP_MESH_SPLIT", "a command list goes on in a new one after 24 mesh draws, before the 33rd where the driver page-faulted"),
     ("LARP_CLAMP_MESH", "opt-in bound on indirect mesh records (diagnostics)"),
     (
         "LARP_MESH_REST",

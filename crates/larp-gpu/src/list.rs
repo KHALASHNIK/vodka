@@ -494,6 +494,58 @@ fn cut(this: This, wait: ValueWait) {
     }
 }
 
+/// After a mesh dispatch: once the host list holds as many as
+/// `LARP_MESH_SPLIT` asks (`crate::draw::State::take_mesh_split`), it is
+/// closed as a part with no wait after it, as at a wait ([`cut`]), and the
+/// title's calls record into a new host list that takes what the title set
+/// so far. The parts run in order in the same submission. Without a new
+/// host list the dispatches stay in the one they were recorded in.
+fn split_after_meshes(this: This) {
+    let this = thin::for_external(this);
+    if this.is_null() {
+        return;
+    }
+    // SAFETY: the title passes one of our lists; a list is recorded by one
+    // thread at a time and is not submitted while it records.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let Some(current) = list.host.as_ref() else {
+        return;
+    };
+    {
+        let mut state = list.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !state.take_mesh_split() {
+            return;
+        }
+        state.flush_kept(current);
+    }
+    let Some(fresh) = fresh_list(current.compute) else {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!("command lists: no host list to go on in after a run of mesh dispatches; the run goes on in the same one (said once)"));
+        return;
+    };
+    let open = crate::query::hand_over(current);
+    current.close();
+    static SPLITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SPLITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 || n % 100_000 == 0 {
+        tracing::info!(splits = n, "command lists: a list goes on in a new host list after a run of mesh dispatches (LARP_MESH_SPLIT)");
+    }
+    if let Some(done) = list.host.replace(fresh) {
+        let waits = std::mem::take(&mut list.gate);
+        list.earlier.push(Part { waits, host: done });
+    }
+    if let Some(host) = list.host.as_ref() {
+        list.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replay(host);
+        if !open.is_empty() {
+            host.note_gpu_work();
+        }
+        crate::query::take_over(host, open);
+    }
+}
+
 /// The memory value waits have named, as the 8-byte words they read: a
 /// bottom-of-pipe value write into one of them ends its host list
 /// ([`end_at_write`]). The title waits for values in slots it keeps for
@@ -2487,6 +2539,7 @@ mod state {
             ONCE.call_once(|| tracing::warn!(x, y, z, "mesh dispatches: one with y or z groups; only x is run (said once)"));
         }
         with_state(this, |list, s| s.dispatch_mesh(list, x));
+        super::split_after_meshes(this);
     }
     /// `DispatchMeshX(x, flags, indirect arguments, payload)`.
     /// shortcut: dispatches whose group count is in GPU memory (indirect)
@@ -2506,6 +2559,7 @@ mod state {
             return;
         }
         with_state(this, |list, s| s.dispatch_mesh(list, x));
+        super::split_after_meshes(this);
     }
     pub(super) extern "system" fn draw_indexed(
         this: This,

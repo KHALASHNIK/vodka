@@ -549,6 +549,12 @@ pub(crate) struct State {
     rect_indirect_cache: Option<RectIndirectCache>,
     /// Mesh dispatches recorded since the last drain of [`mesh_drain_every`].
     mesh_run: u32,
+    /// `(list.id(), mesh dispatches recorded into that host list)` for
+    /// [`mesh_split_every`].
+    mesh_in_list: (u64, u32),
+    /// The host list holds [`mesh_split_every`] mesh dispatches: the title's list
+    /// goes on in a new one (`crate::list`, `split_after_meshes`).
+    mesh_split_due: bool,
     /// `(list.id(), Arc::as_ptr(fed_copy))` once this list has already held
     /// the fed heap copy, avoiding redundant `Shadow::refresh` calls on
     /// subsequent `BYTES_IN_HEAP` / fed-heap constant entries in release builds.
@@ -3490,6 +3496,8 @@ impl State {
             input_copies,
             rect_indirect_cache,
             mesh_run,
+            mesh_in_list,
+            mesh_split_due,
             fed_held,
             kept_list,
             kept_ptrs,
@@ -3576,6 +3584,8 @@ impl State {
         input_copies.clear();
         *rect_indirect_cache = None;
         *mesh_run = 0;
+        *mesh_in_list = (0, 0);
+        *mesh_split_due = false;
         *fed_held = (0, 0);
         *kept_list = 0;
         kept_ptrs.clear();
@@ -6519,6 +6529,16 @@ impl State {
                 if self.mesh_run >= every {
                     self.mesh_run = 0;
                     drain_mesh_run(list);
+                }
+            }
+            if let Some(every) = mesh_split_every() {
+                let id = list.id();
+                if self.mesh_in_list.0 != id {
+                    self.mesh_in_list = (id, 0);
+                }
+                self.mesh_in_list.1 += 1;
+                if self.mesh_in_list.1 >= every {
+                    self.mesh_split_due = true;
                 }
             }
             #[cfg(feature = "diagnostics")]
@@ -11210,6 +11230,41 @@ fn mesh_drain_for(value: Option<&str>) -> Option<u32> {
     value.and_then(|v| v.trim().parse::<u32>().ok()).filter(|&n| n > 0)
 }
 
+/// After how many mesh dispatches a host list is closed and the title's list goes on in a new
+/// one (`LARP_MESH_SPLIT=N`; default 24 with an Intel host, else off; `0` turns it off).
+///
+/// On an Arc B390 (driver 32.0.101.9261) the page fault in the driver's own range
+/// (`0xffff8000'xxxx'x000`, in no allocation) stopped four GPU crash reports at the same place:
+/// the 33rd mesh dispatch of its list, three times in the minimap list and once in a list of
+/// 366 commands with other programs. A drain every 32 dispatches (`LARP_MESH_DRAIN`) did not
+/// stop it, so it is not work in flight but something the driver grows in a list past 32 of
+/// them. With this, no host list holds more than N; a cut costs a list and a state replay.
+fn mesh_split_every() -> Option<u32> {
+    static EVERY: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *EVERY.get_or_init(|| {
+        let every = mesh_split_for(std::env::var("LARP_MESH_SPLIT").ok().as_deref(), crate::rt::host_vendor());
+        tracing::info!(every = ?every, "mesh dispatches: a host list holds at most so many (LARP_MESH_SPLIT)");
+        every
+    })
+}
+
+/// [`mesh_split_every`] for a value of `LARP_MESH_SPLIT` and the host's vendor.
+fn mesh_split_for(value: Option<&str>, vendor: u32) -> Option<u32> {
+    match value.map(str::trim) {
+        Some("0" | "off" | "false" | "no") => None,
+        Some(v) if v.parse::<u32>().is_ok() => v.parse::<u32>().ok().filter(|&n| n > 0),
+        _ => (vendor == 0x8086).then_some(24),
+    }
+}
+
+impl State {
+    /// Whether the host list now holds [`mesh_split_every`] mesh dispatches (cleared by the
+    /// call): the caller has the title's list go on in a new host list.
+    pub(crate) fn take_mesh_split(&mut self) -> bool {
+        std::mem::take(&mut self.mesh_split_due)
+    }
+}
+
 /// A global barrier after a run of mesh dispatches ([`mesh_drain_every`]): everything recorded
 /// before it finishes before anything after it starts.
 fn drain_mesh_run(list: &HostList) {
@@ -11238,6 +11293,19 @@ mod mesh_drain_tests {
         assert_eq!(mesh_drain_for(Some("0")), None);
         assert_eq!(mesh_drain_for(Some("off")), None);
         assert_eq!(mesh_drain_for(Some(" 32 ")), Some(32));
+    }
+
+    #[test]
+    fn the_mesh_split_is_on_with_an_intel_host_unless_turned_off() {
+        use super::mesh_split_for;
+        assert_eq!(mesh_split_for(None, 0x8086), Some(24));
+        assert_eq!(mesh_split_for(Some(""), 0x8086), Some(24));
+        assert_eq!(mesh_split_for(None, 0x10de), None);
+        assert_eq!(mesh_split_for(None, 0x1002), None);
+        assert_eq!(mesh_split_for(Some("0"), 0x8086), None);
+        assert_eq!(mesh_split_for(Some("off"), 0x8086), None);
+        assert_eq!(mesh_split_for(Some(" 16 "), 0x8086), Some(16));
+        assert_eq!(mesh_split_for(Some("32"), 0x10de), Some(32));
     }
 }
 

@@ -10,6 +10,11 @@
 - **No-op blend on masked-off targets on Intel** (`LARP_INTEL_NOOP_BLEND`), from the same PR: Intel's shader compiler crashes compiling a pixel program with `discard` into a pipeline whose non-integer target has a zero write mask. Such a target now blends `0 * src + 1 * dst` with every channel written, which keeps the output live and leaves its pixels as they were. Unbound slots are left alone. Both switches are in `coreultra::PIPELINE_FIXES`, tested to stay out of the warm manifest's runtime-only list.
 - The Windows build of a branch other than `core-ultra-0.7.1`, `0.7.0` or `0.6.3` commits its package to `core-ultra-binaries-<branch>`, so a test build never replaces the tuned build on `core-ultra-binaries`.
 
+### Arc B390: a command list goes on in a new one after 24 mesh draws (2026-12-18, afternoon)
+
+- **`LARP_MESH_SPLIT` (default 24 with an Intel host, `0` turns it off).** Four GPU crash reports with DRED stopped at the same place: the 33rd mesh dispatch of a list, three times in the minimap's list and once in a list of 366 commands with other programs. A barrier every 32 mesh dispatches (`LARP_MESH_DRAIN`) did not stop the fault, so it is not work in flight but something the driver grows in one command list after 32 mesh dispatches. Now no host command list holds more than 24: after the 24th the host list is closed and the title's list goes on in a new one, which takes the pipeline, root and heap state set so far. The parts run in order in the same submission, as when a list is cut at a wait. It costs one more host list and one state replay per 24 mesh dispatches.
+- **`LARP_ALIAS_TILED=0` does nothing on this laptop.** No run's log has an alias pool line: the alias pool is not in use with this configuration, so the tiled-or-placed choice never comes up. It was removed from the helper's settings.
+
 ### Arc B390: ray tracing off again, for runs that last (2026-12-18, noon)
 - **DRED was not the cause.** With `LARP_D3D12_DRED=0` (build 89dd525) the game still ended in a GPU reset, after 2.5 minutes.
 - **Ray tracing makes the fault several times more frequent.** Today's twelve runs on the laptop:
