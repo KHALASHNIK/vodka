@@ -362,8 +362,8 @@ pub(crate) fn graded_scene(host: &crate::host::Host, size: [u32; 2], format: DXG
 
 /// The present's grade of the scene: a tone curve on the picture the title made, its luma's
 /// dark end lifted and its white end brought down a little, hues kept. It stands in for the
-/// bounce light that ray-traced lighting adds: with that off (an Intel host's `LARP_RT=off`,
-/// where the programs that trace it hang the card), rooms lit only through windows are near
+/// bounce light that ray-traced lighting adds: without it (an Intel host skips the global
+/// illumination's programs, which hang the card), shade and rooms lit only through windows are near
 /// black while the sky is as bright as ever. Drawn in place of the present's copy, so it costs
 /// one full-screen draw in place of one copy, and only on the scene: the interface planes are
 /// laid over it as they are.
@@ -420,15 +420,16 @@ impl Grade {
     }
 }
 
-/// The two strengths by default: on an Intel host with ray tracing off (bounce light gone),
-/// else none.
+/// The two strengths by default: on an Intel host, else none. The global illumination's
+/// programs are skipped there whether ray tracing is on or off (they hang the B390:
+/// `pipeline::INTEL_SKIPS`), so the bounce light is gone either way.
 const INTEL_RT_OFF: (f32, f32) = (0.45, 0.35);
 
 /// The strengths `LARP_GRADE` and the host give (`off`/`0`: none; `on`: the defaults; `S` or
 /// `S,H`: shadows and highlights, 0 to 1 each): a value that does not read falls back to the
 /// default, as an unset one does.
-fn strengths_for(value: Option<&str>, intel: bool, rt_off: bool) -> (f32, f32) {
-    let default = if intel && rt_off { INTEL_RT_OFF } else { (0.0, 0.0) };
+fn strengths_for(value: Option<&str>, intel: bool) -> (f32, f32) {
+    let default = if intel { INTEL_RT_OFF } else { (0.0, 0.0) };
     match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         None | Some("") => default,
         Some("0" | "off" | "none" | "false") => (0.0, 0.0),
@@ -469,9 +470,7 @@ fn strengths() -> (f32, f32) {
     static BASE: OnceLock<(f32, f32)> = OnceLock::new();
     let base = *BASE.get_or_init(|| {
         let value = std::env::var("LARP_GRADE").ok();
-        let intel = crate::rt::host_vendor() == crate::coreultra::INTEL;
-        let rt_off = std::env::var("LARP_RT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"));
-        strengths_for(value.as_deref(), intel, rt_off)
+        strengths_for(value.as_deref(), crate::rt::host_vendor() == crate::coreultra::INTEL)
     });
     let pick = |bits: u32, base: f32| if bits == UNSET { base } else { f32::from_bits(bits) };
     (pick(SHADOWS.load(Ordering::Relaxed), base.0), pick(HIGHLIGHTS.load(Ordering::Relaxed), base.1))
@@ -573,16 +572,17 @@ fn draw(
 mod grade_tests {
     use super::*;
 
-    fn grade_for(value: Option<&str>, intel: bool, rt_off: bool) -> Option<Grade> {
-        let (s, h) = strengths_for(value, intel, rt_off);
+    fn grade_for(value: Option<&str>, intel: bool, _rt_off: bool) -> Option<Grade> {
+        let (s, h) = strengths_for(value, intel);
         Grade::of(s, h)
     }
 
     #[test]
-    fn graded_only_where_asked_or_bounce_light_is_off_on_intel() {
+    fn graded_only_where_asked_or_on_intel() {
         assert!(grade_for(None, true, true).is_some());
-        assert!(grade_for(None, true, false).is_none());
+        assert!(grade_for(None, true, false).is_some());
         assert!(grade_for(None, false, true).is_none());
+        assert!(grade_for(None, false, false).is_none());
         assert!(grade_for(Some("off"), true, true).is_none());
         assert!(grade_for(Some(" 0 "), true, true).is_none());
         assert!(grade_for(Some("on"), false, false).is_some());

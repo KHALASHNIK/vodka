@@ -98,7 +98,7 @@ impl Target {
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
             Target::Sharpener => Some("rcas"),
-            Target::ShadowLift | Target::HighlightRolloff => Some("auto: on with ray tracing off on an Intel GPU"),
+            Target::ShadowLift | Target::HighlightRolloff => Some("auto: on with an Intel GPU"),
             Target::Reflex => Some("on"),
             Target::FrameWarp => Some("off"),
             Target::FrameGeneration => Some("off"),
@@ -510,7 +510,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "shadow_lift",
         page: Page::Picture,
         label: "Dark area lift",
-        about: "Brightens the darkest parts of the picture as it is shown, so rooms without ray-traced bounce light are not near black; black stays black and the middle tones barely move. On by default with ray tracing off on an Intel GPU. Changes live.",
+        about: "Brightens the darkest parts of the picture as it is shown, so rooms without ray-traced bounce light are not near black; black stays black and the middle tones barely move. On by default on an Intel GPU. Changes live.",
         target: Target::ShadowLift,
         choices: &[
             c("off", 0.0),
@@ -532,7 +532,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "highlight_rolloff",
         page: Page::Picture,
         label: "Bright area roll-off",
-        about: "Brings the brightest parts of the picture down a little as it is shown (at 1, white shows at 85%), for a sky that glares. On by default with ray tracing off on an Intel GPU. Changes live.",
+        about: "Brings the brightest parts of the picture down a little as it is shown (at 1, white shows at 85%), for a sky that glares. On by default on an Intel GPU. Changes live.",
         target: Target::HighlightRolloff,
         choices: &[
             c("off", 0.0),

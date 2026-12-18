@@ -108,7 +108,7 @@ pub(crate) const FIXES: &[(&str, &str)] = &[
     ),
     (
         "LARP_GRADE",
-        "with LARP_RT=off, the scene's dark tones lifted and its whites rolled off at the present, for the bounce light that is gone (`off` copies it as before; `S,H` sets the strengths)",
+        "the scene's dark tones lifted and its whites rolled off at the present, for the bounce light the skipped global illumination would add (`off` copies it as before; `S,H` sets the strengths; F10 shadow_lift and highlight_rolloff)",
     ),
 ];
 
