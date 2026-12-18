@@ -556,6 +556,9 @@ impl Update {
         if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error!("commit_update", e);
         }
+        // Said for each save, so a run's log shows when the title last saved (a crash before
+        // its next save takes the player back to the last one).
+        tracing::info!(container = %self.name, version = number, bytes = written, "game save: written");
         // The old version is garbage now; a crash here leaves it for later.
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);

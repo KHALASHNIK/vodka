@@ -6482,6 +6482,11 @@ impl State {
         if self.masked_out() {
             return;
         }
+        // No groups: nothing to draw, so nothing is recorded ([`note_empty_mesh_dispatch`]).
+        if x == 0 {
+            note_empty_mesh_dispatch();
+            return;
+        }
         // More than 65,535 groups in a dimension is undefined on the host
         // (D3D12's limit); cut to that, said once.
         let x = if x > 65_535 {
@@ -11233,5 +11238,18 @@ mod mesh_drain_tests {
         assert_eq!(mesh_drain_for(Some("0")), None);
         assert_eq!(mesh_drain_for(Some("off")), None);
         assert_eq!(mesh_drain_for(Some(" 32 ")), Some(32));
+    }
+}
+
+/// A mesh dispatch of no groups, left unrecorded: D3D12 makes it a no-op, so leaving it out
+/// changes nothing drawn, and a driver never sees one. On an Arc B390 the driver-range page
+/// fault came, in four runs out of five on 2026-12-17 and 18, at the same command of the
+/// minimap's list (the 33rd mesh dispatch, `MSNC_VS_TransformUnlit` with `PS_MinimapDraw`):
+/// one fixed draw, which an empty map layer would be. Counted, and said every 100,000.
+fn note_empty_mesh_dispatch() {
+    static EMPTY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = EMPTY.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 || n % 100_000 == 0 {
+        tracing::info!(empty = n, "mesh dispatches of no groups left out (a no-op on the host)");
     }
 }
